@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Démarrage rapide · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Démarrage rapide</h1>
+  <p class="lead">Lancer toute l'application (15 conteneurs) avec Docker, se connecter et passer une première commande en moins de 10 minutes.</p>
+
+  <h2>Avec Docker (recommandé)</h2>
+  <ol class="steps">
+    <li>
+      <h3>Créer le fichier .env</h3>
+      <p>Il contient les mots de passe MySQL et le secret JWT. Les valeurs par défaut conviennent pour un poste de développement.</p>
+      <div class="tabs">
+        <div class="tab" data-label="Windows">
+          <script type="text/x-code" data-lang="bash">
+            cd EXAM
+            copy .env.example .env
+          </script>
+        </div>
+        <div class="tab" data-label="Linux / macOS">
+          <script type="text/x-code" data-lang="bash">
+            cd EXAM
+            cp .env.example .env
+          </script>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3>Construire et démarrer</h3>
+      <script type="text/x-code" data-lang="bash">
+        docker compose up -d --build
+      </script>
+      <p>Le premier lancement télécharge les images et compile les 8 services Spring (5 à 15 minutes). Les suivants prennent moins d'une minute grâce au cache Maven de BuildKit.</p>
+    </li>
+    <li>
+      <h3>Attendre que tout soit « healthy »</h3>
+      <script type="text/x-code" data-lang="bash">
+        docker compose ps
+      </script>
+      <p>Les conteneurs démarrent dans l'ordre imposé par les <code>depends_on</code> : MySQL, Kafka et Axon Server, puis Eureka, puis le Config Service, puis la Gateway et les services métier, enfin le front.</p>
+    </li>
+    <li>
+      <h3>Ouvrir l'application</h3>
+      <p>Allez sur <a href="http://localhost:8080">http://localhost:8080</a> et connectez-vous avec un compte de démo :</p>
+      <table>
+        <thead><tr><th>Identifiant</th><th>Mot de passe</th><th>Rôle</th><th>Droits</th></tr></thead>
+        <tbody>
+          <tr><td><code>admin</code></td><td><code>admin123</code></td><td><span class="badge">ADMIN</span></td><td>Tout : clients, produits, stock, statuts des commandes, simulation Kafka.</td></tr>
+          <tr><td><code>user</code></td><td><code>1234</code></td><td><span class="badge green">USER</span></td><td>Consulter et passer des commandes.</td></tr>
+        </tbody>
+      </table>
+    </li>
+    <li>
+      <h3>Essayer le scénario complet</h3>
+      <ol class="flow">
+        <li><span><strong>Commandes → Nouvelle commande</strong> : choisissez un client, deux produits, une remise, validez.</span></li>
+        <li><span>La page détail s'ouvre : lignes, total, et l'<strong>historique Event Store</strong> (un <code>OrderCreatedEvent</code>).</span></li>
+        <li><span>En admin, faites avancer le statut : Activée → En préparation → Expédiée → Livrée. Chaque clic ajoute un <code>OrderStatusChangedEvent</code>.</span></li>
+        <li><span><strong>Temps réel</strong> : la commande apparaît dans la fenêtre de 5 s courante. Le bouton <em>Simuler un flux</em> publie 30 commandes de test dans Kafka pour voir le graphique bouger.</span></li>
+      </ol>
+    </li>
+  </ol>
+
+  <h2>Les adresses utiles</h2>
+  <table>
+    <thead><tr><th>Interface</th><th>URL</th><th>Remarque</th></tr></thead>
+    <tbody>
+      <tr><td>Application Angular</td><td><a href="http://localhost:8080">localhost:8080</a></td><td>nginx relaie <code>/api</code> vers la gateway</td></tr>
+      <tr><td>Gateway</td><td><a href="http://localhost:9999">localhost:9999</a></td><td>ex. <code>/CUSTOMER-SERVICE/queries/customers</code></td></tr>
+      <tr><td>Eureka</td><td><a href="http://localhost:8761">localhost:8761</a></td><td>services enregistrés</td></tr>
+      <tr><td>Config Service</td><td><a href="http://localhost:8888/order-service/default">localhost:8888/order-service/default</a></td><td>configuration servie à order-service</td></tr>
+      <tr><td>Axon Server</td><td><a href="http://localhost:8024">localhost:8024</a></td><td>tableau de bord : événements, commandes, requêtes</td></tr>
+      <tr><td>Swagger customer / inventory / order</td><td><a href="http://localhost:8081/swagger-ui.html">8081</a> · <a href="http://localhost:8082/swagger-ui.html">8082</a> · <a href="http://localhost:8083/swagger-ui.html">8083</a></td><td>documentation des API</td></tr>
+      <tr><td>MySQL (client SQL)</td><td><code>localhost:3307</code></td><td>port hôte configurable : <code>MYSQL_HOST_PORT</code> dans <code>.env</code></td></tr>
+      <tr><td>phpMyAdmin / Kafka UI</td><td><a href="http://localhost:8090">8090</a> · <a href="http://localhost:8091">8091</a></td><td>profil <code>tools</code> : <code>docker compose --profile tools up -d</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Sans Docker (développement)</h2>
+  <p>Utile pour déboguer un service dans l'IDE. Les bases MySQL sont alors remplacées par H2 en mémoire (valeur par défaut des <code>${DB_URL:...}</code>), mais Axon Server et Kafka restent nécessaires : on les lance seuls avec Docker.</p>
+  <script type="text/x-code" data-lang="bash">
+    # 1. Infrastructure seule
+    docker compose up -d axonserver kafka
+
+    # 2. Services techniques, dans cet ordre (un terminal par service)
+    cd discovery-service && ./mvnw spring-boot:run
+    cd config-service    && ./mvnw spring-boot:run     # lit ../config-repo
+    cd gateway-service   && ./mvnw spring-boot:run
+
+    # 3. Services métier (n'importe quel ordre)
+    cd auth-service      && ./mvnw spring-boot:run
+    cd customer-service  && ./mvnw spring-boot:run
+    cd inventory-service && ./mvnw spring-boot:run
+    cd order-service     && ./mvnw spring-boot:run
+    cd analytics-service && ./mvnw spring-boot:run
+
+    # 4. Front Angular sur http://localhost:4200
+    cd angular-front && npm install && npm start
+  </script>
+  <div class="callout warning">
+    <i class="bi bi-exclamation-triangle"></i>
+    <div><strong>Le Config Service doit démarrer avant les autres</strong><p>Les services importent leur configuration avec <code>spring.config.import=configserver:...</code> (sans <code>optional:</code>) : si le Config Service n'est pas joignable, ils s'arrêtent immédiatement. C'est voulu : un service sans sa configuration (secret JWT, Axon Server…) ne doit pas démarrer à moitié.</p></div>
+  </div>
+
+  <h2>Arrêter et nettoyer</h2>
+  <script type="text/x-code" data-lang="bash">
+    docker compose down        # arrête, garde les données (volumes)
+    docker compose down -v     # arrête ET efface MySQL, l'Event Store et Kafka
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

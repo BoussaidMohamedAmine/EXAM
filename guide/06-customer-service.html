@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Customer-Service · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 6 · Customer-Service</h1>
+  <p class="lead">Question 4 de l'énoncé. Un client est défini par son id, son nom, son adresse, son e-mail et son téléphone. On construit la partie Command (agrégat), la partie Query (projection MySQL) et les deux API REST.</p>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Le contrat : commandes, événements, requêtes</h3>
+      <p>Des <strong>records</strong> Java : immuables, concis, sérialisés en JSON sans configuration.</p>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../commonapi/commands/CreateCustomerCommand.java">
+        /**
+         * COMMANDE : intention de créer un client.
+         * Une commande exprime ce que l'on VEUT faire ; elle peut être refusée par l'agrégat.
+         * @TargetAggregateIdentifier indique à Axon quel agrégat doit la traiter.
+         */
+        public record CreateCustomerCommand(
+                @TargetAggregateIdentifier String id,
+                String name,
+                String address,
+                String email,
+                String phone) {
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../commonapi/events/CustomerCreatedEvent.java">
+        /**
+         * ÉVÉNEMENT : un client A ÉTÉ créé (fait passé, immuable).
+         * Il est stocké dans l'Event Store (Axon Server) puis diffusé à la partie Query.
+         */
+        public record CustomerCreatedEvent(
+                String id,
+                String name,
+                String address,
+                String email,
+                String phone) {
+        }
+      </script>
+      <p>Sur le même modèle : <code>UpdateCustomerCommand</code>, <code>CustomerUpdatedEvent</code>, <code>GetAllCustomersQuery()</code> et <code>GetCustomerByIdQuery(String id)</code>, ainsi que le DTO d'entrée validé :</p>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../commonapi/dtos/CustomerRequestDTO.java">
+        public record CustomerRequestDTO(
+                @NotBlank(message = "Le nom est obligatoire") String name,
+                @NotBlank(message = "L'adresse est obligatoire") String address,
+                @NotBlank(message = "L'e-mail est obligatoire") @Email(message = "E-mail invalide") String email,
+                @NotBlank(message = "Le téléphone est obligatoire") String phone) {
+        }
+      </script>
+    </li>
+    <li>
+      <h3>L'agrégat CustomerAggregate</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../command/aggregates/CustomerAggregate.java">
+        @Aggregate
+        @NoArgsConstructor // obligatoire : Axon crée l'agrégat vide puis rejoue les événements
+        public class CustomerAggregate {
+
+            @AggregateIdentifier
+            private String customerId;
+            private String name;
+            private String address;
+            private String email;
+            private String phone;
+
+            /** Commande de création -> constructeur annoté @CommandHandler. */
+            @CommandHandler
+            public CustomerAggregate(CreateCustomerCommand command) {
+                if (command.name() == null || command.name().isBlank())
+                    throw new IllegalArgumentException("Le nom du client est obligatoire");
+                if (command.email() == null || !command.email().contains("@"))
+                    throw new IllegalArgumentException("E-mail invalide");
+                apply(new CustomerCreatedEvent(command.id(), command.name(), command.address(),
+                        command.email(), command.phone()));
+            }
+
+            @CommandHandler
+            public void handle(UpdateCustomerCommand command) {
+                if (command.name() == null || command.name().isBlank())
+                    throw new IllegalArgumentException("Le nom du client est obligatoire");
+                apply(new CustomerUpdatedEvent(command.id(), command.name(), command.address(),
+                        command.email(), command.phone()));
+            }
+
+            /** Les @EventSourcingHandler MODIFIENT l'état (jamais de règle métier ici). */
+            @EventSourcingHandler
+            public void on(CustomerCreatedEvent event) {
+                this.customerId = event.id();
+                this.name = event.name();
+                this.address = event.address();
+                this.email = event.email();
+                this.phone = event.phone();
+            }
+
+            @EventSourcingHandler
+            public void on(CustomerUpdatedEvent event) {
+                this.name = event.name();
+                this.address = event.address();
+                this.email = event.email();
+                this.phone = event.phone();
+            }
+        }
+      </script>
+      <table>
+        <thead><tr><th>Élément</th><th>Explication</th></tr></thead>
+        <tbody>
+          <tr><td><code>@Aggregate</code></td><td>Annotation Axon/Spring : l'agrégat est géré par un dépôt <em>event-sourced</em> (état reconstruit à partir de l'Event Store).</td></tr>
+          <tr><td>constructeur <code>@CommandHandler</code></td><td>Une commande de <strong>création</strong> se traite dans un constructeur : il n'y a pas encore d'agrégat à charger.</td></tr>
+          <tr><td>méthode <code>@CommandHandler</code></td><td>Les autres commandes : Axon charge l'agrégat d'identifiant <code>command.id()</code> puis appelle la méthode.</td></tr>
+          <tr><td><code>apply(...)</code></td><td>Publie l'événement : appelle aussitôt le <code>@EventSourcingHandler</code>, puis le stocke.</td></tr>
+          <tr><td><code>@AggregateIdentifier</code></td><td>Doit être renseigné dans le premier <code>@EventSourcingHandler</code>, sinon Axon ne sait pas à quel flux rattacher les événements.</td></tr>
+        </tbody>
+      </table>
+    </li>
+    <li>
+      <h3>L'API de commande</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../command/controllers/CustomerCommandController.java">
+        @RestController
+        @RequestMapping("/commands/customers")
+        public class CustomerCommandController {
+
+            private final CommandGateway commandGateway;
+            private final EventStore eventStore;
+
+            public CustomerCommandController(CommandGateway commandGateway, EventStore eventStore) {
+                this.commandGateway = commandGateway;
+                this.eventStore = eventStore;
+            }
+
+            @PostMapping
+            @ResponseStatus(HttpStatus.CREATED)
+            public CompletableFuture<String> create(@Valid @RequestBody CustomerRequestDTO request) {
+                return commandGateway.send(new CreateCustomerCommand(
+                        UUID.randomUUID().toString(),
+                        request.name(), request.address(), request.email(), request.phone()));
+            }
+
+            @PutMapping("/{id}")
+            public CompletableFuture<Void> update(@PathVariable String id, @Valid @RequestBody CustomerRequestDTO request) {
+                return commandGateway.send(new UpdateCustomerCommand(
+                        id, request.name(), request.address(), request.email(), request.phone()));
+            }
+
+            /** Event Sourcing : l'historique complet des événements d'un client, lu dans l'Event Store. */
+            @GetMapping("/{id}/events")
+            public List<Map<String, Object>> events(@PathVariable String id) {
+                return eventStore.readEvents(id).asStream()
+                        .map(e -> Map.<String, Object>of(
+                                "sequence", e.getSequenceNumber(),
+                                "type", e.getPayloadType().getSimpleName(),
+                                "timestamp", e.getTimestamp().toString(),
+                                "payload", e.getPayload()))
+                        .toList();
+            }
+        }
+      </script>
+      <ul>
+        <li>L'identifiant est généré <strong>par le client de la commande</strong> (UUID) : on le connaît avant même que la commande soit traitée.</li>
+        <li><code>CompletableFuture</code> : Spring MVC attend la fin de la commande sans bloquer un thread ; la réponse contient l'id créé, ou l'erreur levée par l'agrégat.</li>
+        <li><code>/events</code> lit directement l'Event Store : c'est la preuve concrète de l'Event Sourcing, affichée dans le front.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Le modèle de lecture</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../query/entities/Customer.java">
+        /** Modèle de LECTURE (partie Query) : table "customer", alimentée par les événements. */
+        @Entity
+        @Data @NoArgsConstructor @AllArgsConstructor @Builder
+        public class Customer {
+            @Id
+            private String id;
+            private String name;
+            private String address;
+            private String email;
+            private String phone;
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../query/repositories/CustomerRepository.java">
+        public interface CustomerRepository extends JpaRepository<Customer, String> {
+        }
+      </script>
+    </li>
+    <li>
+      <h3>La projection</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../query/handlers/CustomerEventHandler.java">
+        @Component
+        @Transactional
+        @Slf4j
+        public class CustomerEventHandler {
+
+            private final CustomerRepository customerRepository;
+
+            public CustomerEventHandler(CustomerRepository customerRepository) {
+                this.customerRepository = customerRepository;
+            }
+
+            @EventHandler
+            public void on(CustomerCreatedEvent event) {
+                log.info("Projection <- CustomerCreatedEvent {}", event.id());
+                customerRepository.save(Customer.builder()
+                        .id(event.id())
+                        .name(event.name())
+                        .address(event.address())
+                        .email(event.email())
+                        .phone(event.phone())
+                        .build());
+            }
+
+            @EventHandler
+            public void on(CustomerUpdatedEvent event) {
+                log.info("Projection <- CustomerUpdatedEvent {}", event.id());
+                customerRepository.findById(event.id()).ifPresent(customer -> {
+                    customer.setName(event.name());
+                    customer.setAddress(event.address());
+                    customer.setEmail(event.email());
+                    customer.setPhone(event.phone());
+                });
+            }
+
+            /** Appelé avant un rejeu complet des événements : on repart d'une base vide. */
+            @ResetHandler
+            public void reset() {
+                customerRepository.deleteAll();
+            }
+        }
+      </script>
+      <ul>
+        <li>Par défaut la projection tourne dans un <strong>tracking event processor</strong> : un thread qui lit le flux d'événements et enregistre sa position dans <code>token_entry</code>. Au redémarrage, il reprend là où il s'était arrêté.</li>
+        <li>Si la base de lecture est vide (H2 en local, ou tables supprimées), le token l'est aussi : Axon rejoue <strong>tous</strong> les événements et la base est reconstruite à l'identique.</li>
+        <li>Pour <code>CustomerUpdatedEvent</code>, pas besoin de <code>save</code> : l'entité est « managée » dans la transaction, Hibernate écrit les modifications au commit.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Le query handler et l'API de lecture</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../query/handlers/CustomerQueryHandler.java">
+        @Component
+        public class CustomerQueryHandler {
+
+            private final CustomerRepository customerRepository;
+
+            public CustomerQueryHandler(CustomerRepository customerRepository) {
+                this.customerRepository = customerRepository;
+            }
+
+            @QueryHandler
+            public Customer[] on(GetAllCustomersQuery query) {
+                // Un tableau (et non une List) : avec Jackson, Axon ne garde pas le type des éléments d'une List
+                // et le QueryGateway ne saurait plus la reconvertir (voir le guide, page Dépannage)
+                return customerRepository.findAll().toArray(Customer[]::new);
+            }
+
+            @QueryHandler
+            public Customer on(GetCustomerByIdQuery query) {
+                return customerRepository.findById(query.id())
+                        .orElseThrow(() -> new IllegalArgumentException("Client introuvable : " + query.id()));
+            }
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../query/controllers/CustomerQueryController.java">
+        @RestController
+        @RequestMapping("/queries/customers")
+        public class CustomerQueryController {
+
+            private final QueryGateway queryGateway;
+
+            public CustomerQueryController(QueryGateway queryGateway) {
+                this.queryGateway = queryGateway;
+            }
+
+            @GetMapping
+            public CompletableFuture<Customer[]> all() {
+                return queryGateway.query(new GetAllCustomersQuery(), ResponseTypes.instanceOf(Customer[].class));
+            }
+
+            @GetMapping("/{id}")
+            public CompletableFuture<Customer> byId(@PathVariable String id) {
+                return queryGateway.query(new GetCustomerByIdQuery(id), ResponseTypes.instanceOf(Customer.class));
+            }
+        }
+      </script>
+      <p><code>ResponseTypes</code> indique à Axon le type de réponse attendu : c'est ainsi qu'il choisit le bon <code>@QueryHandler</code> (même type de requête, type de retour compatible).</p>
+      <div class="callout danger">
+        <i class="bi bi-bug"></i>
+        <div><strong>Bug rencontré : pourquoi un tableau et pas <code>List&lt;Customer&gt;</code> ?</strong><p>La forme « classique » <code>ResponseTypes.multipleInstancesOf(Customer.class)</code> + un handler qui renvoie <code>List&lt;Customer&gt;</code> provoquait une erreur 500 : <em>Retrieved response [class java.util.ArrayList] is not convertible to a List of the expected response type</em>. Avec la sérialisation Jackson, la réponse traverse Axon Server sous le type <code>java.util.ArrayList</code>, sans le type de ses éléments : elle revient comme une liste de <code>Map</code>. Un tableau <code>Customer[]</code> garde son type (<code>[Lma.enset...Customer;</code>) : on demande donc <code>instanceOf(Customer[].class)</code>. Le JSON envoyé au front est identique. Détails dans <a href="troubleshooting.html#liste-non-convertible">Dépannage</a>.</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Traduire les erreurs Axon en JSON</h3>
+      <p>Une exception levée dans un agrégat revient sous forme de <code>CommandExecutionException</code>, souvent enveloppée dans une <code>CompletionException</code>. Un <code>@RestControllerAdvice</code> (copié dans les trois services) renvoie un JSON <code>{status, message}</code> lisible par le front :</p>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../exceptions/GlobalExceptionHandler.java (extrait)">
+        /** Règle métier refusée par l'agrégat (ex. "Le nom du client est obligatoire"). */
+        @ExceptionHandler(CommandExecutionException.class)
+        public ResponseEntity<ApiError> command(CommandExecutionException e) {
+            return ResponseEntity.badRequest().body(new ApiError(400, rootMessage(e)));
+        }
+
+        /** La requête n'a pas trouvé de résultat (ex. "Client introuvable"). */
+        @ExceptionHandler(QueryExecutionException.class)
+        public ResponseEntity<ApiError> query(QueryExecutionException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ApiError(404, rootMessage(e)));
+        }
+
+        /** Les CompletableFuture renvoyés par les gateways enveloppent l'exception réelle. */
+        @ExceptionHandler(CompletionException.class)
+        public ResponseEntity<ApiError> completion(CompletionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof CommandExecutionException c) return command(c);
+            if (cause instanceof QueryExecutionException q) return query(q);
+            if (cause instanceof AggregateNotFoundException a) return notFound(a);
+            return ResponseEntity.badRequest().body(new ApiError(400, rootMessage(e)));
+        }
+      </script>
+    </li>
+    <li>
+      <h3>Des données de démo… envoyées comme des commandes</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/.../CustomerServiceApplication.java (extrait)">
+        /**
+         * Données de démo envoyées sous forme de COMMANDES (et non insérées en base).
+         * Les identifiants sont fixes : au redémarrage, la commande est refusée par Axon
+         * (l'agrégat existe déjà dans l'Event Store) et on l'ignore -> pas de doublon.
+         */
+        @Bean
+        CommandLineRunner seedCustomers(CommandGateway commandGateway) {
+            return args -> {
+                List<CreateCustomerCommand> seed = List.of(
+                        new CreateCustomerCommand("C-001", "Mohammed Alaoui", "12 Bd Zerktouni, Casablanca", "mohammed@gmail.com", "0611223344"),
+                        new CreateCustomerCommand("C-002", "Amine Boussaid", "5 Rue Allal Ben Abdellah, Rabat", "amine@gmail.com", "0622334455"),
+                        new CreateCustomerCommand("C-003", "Yassine Idrissi", "8 Av. Hassan II, Mohammedia", "yassine@gmail.com", "0633445566"));
+                for (CreateCustomerCommand command : seed) {
+                    try {
+                        commandGateway.sendAndWait(command);
+                        log.info("Client de démo créé : {}", command.id());
+                    } catch (Exception e) {
+                        log.info("Client de démo {} déjà présent dans l'Event Store", command.id());
+                    }
+                }
+            };
+        }
+      </script>
+      <div class="callout warning">
+        <i class="bi bi-exclamation-triangle"></i>
+        <div><strong>Pourquoi ne pas tester « si la table est vide » comme dans l'exemplaire ?</strong><p>Avec l'Event Sourcing, la table de lecture peut être vide alors que les événements existent (H2 redémarrée, rejeu en cours). Insérer de nouveaux clients créerait des doublons dans l'Event Store. Avec des identifiants fixes, c'est Axon qui garantit l'unicité : un deuxième <code>CreateCustomerCommand("C-001")</code> est refusé.</p></div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Sécurité du service</h2>
+  <p>Le service est un <em>resource server</em> JWT (détails à l'<a href="10-security.html">étape 10</a>) : lecture pour tout utilisateur connecté, écriture pour l'administrateur.</p>
+  <script type="text/x-code" data-lang="java" data-file="customer-service/.../security/SecurityConfig.java (extrait)">
+    .authorizeHttpRequests(auth -> auth
+            // Santé, documentation : publics
+            .requestMatchers("/actuator/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
+            // Lecture : tout utilisateur connecté
+            .requestMatchers(HttpMethod.GET, "/**").authenticated()
+            // Écriture (commandes) : administrateur
+            .anyRequest().hasRole("ADMIN"))
+  </script>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    # Token administrateur (voir étape 10)
+    TOKEN=$(curl -s -X POST http://localhost:9999/AUTH-SERVICE/auth/login \
+      -H "Content-Type: application/json" -d '{"username":"admin","password":"admin123"}' | jq -r .accessToken)
+
+    # Créer un client -> renvoie son identifiant
+    curl -X POST http://localhost:9999/CUSTOMER-SERVICE/commands/customers \
+      -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+      -d '{"name":"Sara Benali","address":"10 Bd Anfa, Casablanca","email":"sara@exemple.ma","phone":"0644556677"}'
+
+    # Lire la liste (partie Query)
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/CUSTOMER-SERVICE/queries/customers
+
+    # Historique Event Sourcing
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/CUSTOMER-SERVICE/commands/customers/C-001/events
+  </script>
+  <p>Dans le tableau de bord d'Axon Server (<a href="http://localhost:8024">localhost:8024</a>, onglet <em>Search</em>), la requête <code>aggregateIdentifier = "C-001"</code> affiche les mêmes événements.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

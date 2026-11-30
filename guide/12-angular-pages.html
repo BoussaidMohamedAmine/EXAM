@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Angular : pages · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 12 · Angular : les pages</h1>
+  <p class="lead">Les cinq écrans de l'application : tableau de bord temps réel, commandes, détail d'une commande, produits et clients. Cette page montre les points techniques de chacun.</p>
+
+  <h2>Vue d'ensemble</h2>
+  <table>
+    <thead><tr><th>Page</th><th>Route</th><th>Ce qu'elle montre</th></tr></thead>
+    <tbody>
+      <tr><td>Temps réel</td><td><code>/dashboard</code></td><td>Flux SSE de Kafka Streams (fenêtre courante, graphique des 12 dernières fenêtres), commandes par statut, chiffre d'affaires.</td></tr>
+      <tr><td>Commandes</td><td><code>/orders</code></td><td>Liste filtrable par statut, formulaire de création avec lignes dynamiques et total calculé en direct.</td></tr>
+      <tr><td>Détail</td><td><code>/orders/:id</code></td><td>Frise du cycle de vie, boutons de transition (admin), lignes, totaux, historique de l'Event Store.</td></tr>
+      <tr><td>Produits</td><td><code>/products</code></td><td>Filtre par catégorie, entrées/sorties de stock, changement d'état, historique.</td></tr>
+      <tr><td>Clients</td><td><code>/customers</code></td><td>Recherche, création / modification, historique des événements.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Lire un flux SSE avec un token</h3>
+      <p>L'API <code>EventSource</code> du navigateur ne permet pas d'ajouter l'en-tête <code>Authorization</code>. On lit donc le flux avec <code>fetch()</code> et on découpe les messages soi-même, le tout enveloppé dans un <code>Observable</code> :</p>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/analytics.service.ts (extrait)">
+        stream(): Observable<AnalyticsSnapshot> {
+          return new Observable<AnalyticsSnapshot>((subscriber) => {
+            const controller = new AbortController();
+            fetch(`${ANALYTICS_SERVICE_URL}/analytics/stream`, {
+              headers: { Authorization: `Bearer ${this.auth.token()}`, Accept: 'text/event-stream' },
+              signal: controller.signal,
+            })
+              .then(async (response) => {
+                if (response.status === 401) this.auth.logout(true);
+                if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+                const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+                let buffer = '';
+                for (;;) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  buffer += value.replace(/\r/g, '');
+                  // Un message SSE se termine par une ligne vide
+                  let end: number;
+                  while ((end = buffer.indexOf('\n\n')) >= 0) {
+                    const message = buffer.slice(0, end);
+                    buffer = buffer.slice(end + 2);
+                    const data = message
+                      .split('\n')
+                      .filter((line) => line.startsWith('data:'))
+                      .map((line) => line.slice(5))
+                      .join('\n');
+                    if (data.trim()) subscriber.next(JSON.parse(data) as AnalyticsSnapshot);
+                  }
+                }
+                subscriber.complete();
+              })
+              .catch((error) => {
+                if (!controller.signal.aborted) subscriber.error(error);
+              });
+            return () => controller.abort();
+          });
+        }
+      </script>
+      <ul>
+        <li>Le <code>buffer</code> est indispensable : un morceau reçu peut contenir un demi-message ou plusieurs messages.</li>
+        <li>La fonction retournée (<code>controller.abort()</code>) est appelée au désabonnement : quitter la page ferme la connexion.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Le tableau de bord : reconnexion automatique et valeurs calculées</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/dashboard/dashboard.ts (extrait)">
+        protected windows = computed<WindowStats[]>(() => this.snapshot()?.windows ?? []);
+        protected current = computed(() => this.snapshot()?.current ?? null);
+        protected minuteCount = computed(() => this.windows().reduce((s, w) => s + w.count, 0));
+        protected minuteTotal = computed(() => this.windows().reduce((s, w) => s + w.total, 0));
+        protected maxCount = computed(() => Math.max(1, ...this.windows().map((w) => w.count)));
+
+        constructor() {
+          // Flux SSE : reconnexion automatique toutes les 3 s en cas de coupure
+          this.analytics
+            .stream()
+            .pipe(
+              retry({
+                delay: (err) => {
+                  this.connected.set(false);
+                  this.streamError.set(errorMessage(err));
+                  return timer(3000);
+                },
+              }),
+              takeUntilDestroyed(this.destroyRef),
+            )
+            .subscribe((s) => {
+              this.snapshot.set(s);
+              this.connected.set(true);
+              this.streamError.set('');
+            });
+        }
+      </script>
+      <p>Le graphique est un simple <code>@for</code> sur les fenêtres : chaque barre a une hauteur proportionnelle au maximum (<code>[style.height]="barHeight(w)"</code>), avec une transition CSS. Pas besoin de bibliothèque de graphiques pour 12 barres.</p>
+      <script type="text/x-code" data-lang="html" data-file="angular-front/src/app/dashboard/dashboard.html (extrait)">
+        <div class="chart">
+          @for (w of windows(); track w.start; let last = $last) {
+            <div class="bar-col" [title]="(w.start | date: 'HH:mm:ss') + ' : ' + w.count + ' commande(s), ' + (w.total | number: '1.2-2') + ' DH'">
+              <span class="bar-value">{{ w.count || '' }}</span>
+              <span class="bar" [class.current]="last" [style.height]="barHeight(w)"></span>
+              <span class="bar-label">{{ w.start | date: 'HH:mm:ss' }}</span>
+            </div>
+          }
+        </div>
+      </script>
+    </li>
+    <li>
+      <h3>Le formulaire de commande : lignes dynamiques</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/orders/orders.ts (extrait)">
+        /** Seuls les produits disponibles peuvent être commandés. */
+        protected availableProducts = computed(() => this.products().filter((p) => p.state === 'DISPONIBLE' && p.quantity > 0));
+
+        addLine() {
+          const used = new Set(this.lines().map((l) => l.productId));
+          const next = this.availableProducts().find((p) => !used.has(p.id)) ?? this.availableProducts()[0];
+          if (next) this.lines.update((l) => [...l, { productId: next.id, quantity: 1, discount: 0 }]);
+        }
+
+        lineAmount(line: LineForm): number {
+          const price = this.product(line.productId)?.price ?? 0;
+          return line.quantity * price * (1 - (line.discount || 0) / 100);
+        }
+
+        save() {
+          this.saving.set(true);
+          this.formError.set('');
+          this.orderService
+            .createOrder({
+              customerId: this.customerId,
+              deliveryAddress: this.deliveryAddress,
+              deliveryDate: this.deliveryDate,
+              lines: this.lines().map((l) => ({ productId: l.productId, quantity: +l.quantity, discount: +l.discount || 0 })),
+            })
+            .subscribe({
+              next: (id) => {
+                this.saving.set(false);
+                this.showForm.set(false);
+                // Laisse le temps à la projection (partie Query) de traiter l'événement
+                setTimeout(() => this.router.navigate(['/orders', id]), 600);
+              },
+              error: (e) => {
+                this.formError.set(errorMessage(e));
+                this.saving.set(false);
+              },
+            });
+        }
+      </script>
+      <p>Le total affiché dans le formulaire n'est qu'un aperçu : le montant officiel est calculé par l'<code>OrderAggregate</code>, avec le prix lu dans l'inventaire.</p>
+    </li>
+    <li>
+      <h3>Cohérence à terme : relire après une commande</h3>
+      <p>La partie Query est mise à jour <em>de façon asynchrone</em> : juste après un <code>POST</code>, la projection n'a peut-être pas encore écrit dans MySQL. Le front en tient compte :</p>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/order-details/order-details.ts (extrait)">
+        load(id: string, attempt = 0) {
+          this.error.set('');
+          this.orderService.getOrder(id).subscribe({
+            next: (o) => {
+              this.order.set(o);
+              this.loading.set(false);
+            },
+            error: (e) => {
+              // Juste après la création, la projection peut ne pas être encore à jour : on réessaie
+              if (e?.status === 404 && attempt < 5) {
+                setTimeout(() => this.load(id, attempt + 1), 500);
+                return;
+              }
+              this.error.set(errorMessage(e));
+              this.loading.set(false);
+            },
+          });
+          this.loadEvents(id);
+        }
+      </script>
+      <div class="callout tip">
+        <i class="bi bi-lightbulb"></i>
+        <div><strong>Une notion à expliquer à l'oral</strong><p>C'est la <strong>cohérence à terme</strong> (<em>eventual consistency</em>) de CQRS : l'écriture est confirmée immédiatement, la lecture suit quelques millisecondes plus tard. L'Event Store, lui, est toujours à jour : l'historique d'une commande est disponible dès la réponse du <code>POST</code>.</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Afficher l'historique Event Sourcing</h3>
+      <p>Un petit composant partagé affiche les événements renvoyés par <code>/commands/.../events</code> sous forme de frise :</p>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/shared/events-timeline.ts (extrait)">
+        @Component({
+          selector: 'app-events-timeline',
+          imports: [DatePipe, JsonPipe],
+          template: `
+            @if (loading()) {
+              <p class="muted"><span class="spin"></span> Lecture de l'Event Store…</p>
+            } @else if (events().length === 0) {
+              <p class="muted">Aucun événement.</p>
+            } @else {
+              <ol class="timeline">
+                @for (e of events(); track e.sequence) {
+                  <li [attr.data-seq]="e.sequence">
+                    <div class="ev-head">
+                      <span>{{ e.type }}</span>
+                      <span class="muted">{{ e.timestamp | date: 'dd/MM/yyyy HH:mm:ss' }}</span>
+                    </div>
+                    <pre>{{ e.payload | json }}</pre>
+                  </li>
+                }
+              </ol>
+            }
+          `,
+        })
+        export class EventsTimeline {
+          readonly events = input<StoredEvent[]>([]);
+          readonly loading = input(false);
+        }
+      </script>
+      <p>Il est utilisé dans le détail d'une commande, et dans les modales « Événements » des pages Clients et Produits.</p>
+    </li>
+    <li>
+      <h3>Les règles de statut côté front</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/shared/ui.ts (extrait)">
+        /** Même règle que OrderStatus.nextStatuses() côté order-service (le serveur reste l'arbitre). */
+        export function nextStatuses(status: OrderStatus): OrderStatus[] {
+          switch (status) {
+            case 'CREEE':
+              return ['ACTIVEE', 'ABANDONNEE'];
+            case 'ACTIVEE':
+              return ['EN_PREPARATION', 'ABANDONNEE'];
+            case 'EN_PREPARATION':
+              return ['EXPEDIEE', 'ABANDONNEE'];
+            case 'EXPEDIEE':
+              return ['LIVREE'];
+            default:
+              return [];
+          }
+        }
+      </script>
+      <p>La page détail n'affiche que les boutons des transitions autorisées. Si la règle divergeait un jour, l'agrégat refuserait la commande et le message d'erreur du serveur s'afficherait.</p>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <ol class="flow">
+    <li><span>Connectez-vous en <code>user</code> : pas de bouton « Nouveau client » ni de boutons de stock, mais « Nouvelle commande » est disponible.</span></li>
+    <li><span>Passez une commande : la page détail s'ouvre avec l'événement <code>OrderCreatedEvent</code>.</span></li>
+    <li><span>Reconnectez-vous en <code>admin</code>, faites avancer le statut jusqu'à « Livrée » : la frise et l'historique se complètent.</span></li>
+    <li><span>Sur « Temps réel », cliquez « Simuler un flux » : les barres montent pendant ~10 s.</span></li>
+  </ol>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

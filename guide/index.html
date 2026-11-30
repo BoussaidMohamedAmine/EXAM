@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Introduction · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <section class="hero">
+    <span class="hero-orb" aria-hidden="true"></span>
+    <p class="breadcrumb">Examen Systèmes Distribués · guide complet pas à pas</p>
+    <h1>Construire un système <span>piloté par les événements</span>,<br />de zéro au déploiement Docker</h1>
+    <p class="lead">
+      Une application de gestion de commandes en micro-services : clients, produits, commandes.
+      Chaque service sépare sa partie <strong>Command</strong> et sa partie <strong>Query</strong> (CQRS),
+      stocke son historique sous forme d'événements (Event Sourcing avec Axon), et une analytique
+      temps réel compte les commandes toutes les 5 secondes avec Kafka Streams.
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="quick-start.html"><i class="bi bi-lightning-charge"></i> Démarrage rapide</a>
+      <a class="btn btn-ghost" href="01-infrastructure.html"><i class="bi bi-signpost-split"></i> Suivre le pas à pas</a>
+    </div>
+  </section>
+
+  <h2>Le projet en bref</h2>
+  <p>
+    L'énoncé demande un système distribué basé sur les micro-services, respectant les patterns
+    <strong>Event Sourcing</strong> et <strong>CQRS</strong>, pour gérer des commandes de produits appartenant à des clients.
+    Il impose Spring Cloud, MySQL, Axon Framework, Axon Server et Kafka. Le projet reprend l'architecture
+    et les choix techniques de l'exemplaire <code>ebank-ms-app</code> (Eureka, Gateway à routage dynamique,
+    sécurité JWT partagée, Angular, Docker Compose) et y ajoute Axon, Kafka et un Config Service.
+  </p>
+
+  <div class="cards">
+    <a class="card-link" href="architecture.html">
+      <span class="card-icon"><i class="bi bi-diagram-3"></i></span>
+      <strong>Architecture & classes</strong>
+      <span>Schéma technique, diagramme de classes global, déroulé d'une commande.</span>
+    </a>
+    <a class="card-link" href="05-cqrs-axon.html">
+      <span class="card-icon"><i class="bi bi-arrow-left-right"></i></span>
+      <strong>CQRS & Event Sourcing</strong>
+      <span>Commandes, événements, requêtes, agrégats et projections avec Axon.</span>
+    </a>
+    <a class="card-link" href="08-order-service.html">
+      <span class="card-icon"><i class="bi bi-receipt"></i></span>
+      <strong>Order-Service</strong>
+      <span>Lignes de commande, cycle de vie des statuts, appels Feign, publication Kafka.</span>
+    </a>
+    <a class="card-link" href="09-analytics-service.html">
+      <span class="card-icon"><i class="bi bi-activity"></i></span>
+      <strong>Kafka Streams</strong>
+      <span>Nombre et total des commandes sur une fenêtre de 5 secondes, en direct.</span>
+    </a>
+    <a class="card-link" href="10-security.html">
+      <span class="card-icon"><i class="bi bi-shield-lock"></i></span>
+      <strong>Sécurité JWT</strong>
+      <span>auth-service signe les tokens, chaque service les vérifie.</span>
+    </a>
+    <a class="card-link" href="13-docker.html">
+      <span class="card-icon"><i class="bi bi-box"></i></span>
+      <strong>Docker Compose</strong>
+      <span>15 conteneurs lancés avec une seule commande.</span>
+    </a>
+  </div>
+
+  <h2>Correspondance avec l'énoncé</h2>
+  <p>Chaque question de l'examen renvoie à la page qui y répond :</p>
+  <table>
+    <thead><tr><th>#</th><th>Question</th><th>Réponse dans le projet</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Architecture technique</td><td><a href="architecture.html#architecture-technique">Architecture</a></td></tr>
+      <tr><td>2</td><td>Diagramme de classes global</td><td><a href="architecture.html#diagramme-de-classes-global">Diagramme de classes</a></td></tr>
+      <tr><td>3</td><td>Déployer Axon Server ou Kafka</td><td><a href="01-infrastructure.html">Étape 1</a> (les deux sont déployés)</td></tr>
+      <tr><td>4</td><td>Customer-Service</td><td><a href="06-customer-service.html">Étape 6</a></td></tr>
+      <tr><td>5</td><td>Inventory-Service</td><td><a href="07-inventory-service.html">Étape 7</a></td></tr>
+      <tr><td>6</td><td>Order-Service</td><td><a href="08-order-service.html">Étape 8</a></td></tr>
+      <tr><td>7</td><td>Gateway, Eureka, Config Service</td><td><a href="02-discovery.html">Étapes 2</a>, <a href="03-config.html">3</a>, <a href="04-gateway.html">4</a></td></tr>
+      <tr><td>8</td><td>Real time Data Analytics avec Kafka Streams</td><td><a href="09-analytics-service.html">Étape 9</a></td></tr>
+      <tr><td>9</td><td>Frontend Angular</td><td><a href="11-angular-setup.html">Étapes 11</a> et <a href="12-angular-pages.html">12</a></td></tr>
+      <tr><td>10</td><td>Sécurité (Spring Security + JWT)</td><td><a href="10-security.html">Étape 10</a></td></tr>
+      <tr><td>11</td><td>docker-compose.yml</td><td><a href="13-docker.html">Étape 13</a></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Ce que vous allez apprendre</h2>
+  <ul>
+    <li>Ce que sont <strong>CQRS</strong> (séparer écriture et lecture) et l'<strong>Event Sourcing</strong> (stocker les événements plutôt que l'état), et comment Axon les met en œuvre.</li>
+    <li>Écrire un <strong>agrégat</strong> Axon qui valide des commandes et produit des événements, puis une <strong>projection</strong> qui alimente une base MySQL de lecture.</li>
+    <li>Faire communiquer des micro-services : Axon Server (bus de messages), OpenFeign + Eureka (REST), Kafka (intégration asynchrone).</li>
+    <li>Calculer des statistiques temps réel avec <strong>Kafka Streams</strong> (fenêtres temporelles, state store, Server-Sent Events).</li>
+    <li>Mettre en place les services techniques Spring Cloud : Eureka, Config Server, Gateway.</li>
+    <li>Sécuriser le tout avec <strong>Spring Security et JWT</strong>, construire un front Angular moderne et tout déployer avec Docker Compose.</li>
+  </ul>
+
+  <h2>Comment lire ce guide</h2>
+  <ul>
+    <li><strong>Pour lancer l'application tout de suite</strong> : <a href="quick-start.html">Démarrage rapide</a>.</li>
+    <li><strong>Pour comprendre puis reconstruire</strong> : lisez <a href="architecture.html">Architecture</a> et <a href="stack.html">Technologies</a>, puis les étapes 1 à 13 dans l'ordre. Chaque étape ajoute une brique et se termine par une section « Tester ».</li>
+    <li><strong>En cas de problème</strong> : <a href="troubleshooting.html">Dépannage</a>.</li>
+  </ul>
+  <div class="callout tip">
+    <i class="bi bi-lightbulb"></i>
+    <div><strong>Tout le code est réel</strong><p>Chaque extrait vient d'un fichier du dossier <code>EXAM/</code> ; le chemin est indiqué en haut du bloc. Ouvrez le fichier à côté pour voir le contexte complet.</p></div>
+  </div>
+
+  <h2>Prérequis</h2>
+  <table>
+    <thead><tr><th>Outil</th><th>Version</th><th>Pour quoi faire</th></tr></thead>
+    <tbody>
+      <tr><td>Docker Desktop</td><td>récent (Compose v2)</td><td>Lancer toute la stack. <strong>Seul outil indispensable.</strong></td></tr>
+      <tr><td>JDK</td><td><span class="badge">21</span></td><td>Compiler / lancer les services hors Docker.</td></tr>
+      <tr><td>Node.js</td><td><span class="badge">22+</span></td><td>Développer le front Angular (<code>ng serve</code>).</td></tr>
+      <tr><td>IntelliJ IDEA / VS Code</td><td>—</td><td>Éditer le code.</td></tr>
+    </tbody>
+  </table>
+  <p>Maven n'a pas besoin d'être installé : chaque service contient le wrapper <code>mvnw</code>.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

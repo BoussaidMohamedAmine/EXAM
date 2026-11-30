@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dépannage · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Dépannage</h1>
+  <p class="lead">Les problèmes réellement rencontrés en construisant et en testant ce projet, avec leur cause et leur solution, puis les erreurs courantes.</p>
+
+  <h2>Bugs rencontrés pendant le développement</h2>
+
+  <h3 id="liste-non-convertible">« Retrieved response [class java.util.ArrayList] is not convertible to a List »</h3>
+  <p><strong>Symptôme</strong> : <code>GET /queries/customers</code> (et toutes les listes) renvoie 500, alors que <code>GET /queries/customers/C-001</code> fonctionne.</p>
+  <p><strong>Cause</strong> : les services utilisent la sérialisation Jackson (<code>axon.serializer.messages=jackson</code>). La réponse d'une requête traverse Axon Server, même quand le handler est dans le même service. Avec <code>ResponseTypes.multipleInstancesOf(Customer.class)</code>, Axon la transporte sous le type <code>java.util.ArrayList</code> : le type des éléments est perdu, ils reviennent sous forme de <code>LinkedHashMap</code> et la conversion échoue. Changer seulement le type de retour du handler ne suffit pas, car Axon convertit la réponse vers le type demandé par l'appelant.</p>
+  <p><strong>Solution</strong> : demander et renvoyer un <strong>tableau</strong>, dont le type (<code>[Lma.enset...Customer;</code>) est conservé par Jackson.</p>
+  <script type="text/x-code" data-lang="java" data-file="customer-service (contrôleur + handler)">
+    // Contrôleur (partie Query)
+    return queryGateway.query(new GetAllCustomersQuery(), ResponseTypes.instanceOf(Customer[].class));
+
+    // Query handler
+    @QueryHandler
+    public Customer[] on(GetAllCustomersQuery query) {
+        return customerRepository.findAll().toArray(Customer[]::new);
+    }
+  </script>
+  <p>Autres options : garder XStream comme sérialiseur des messages, ou envelopper la liste dans un record (<code>record CustomerList(List&lt;Customer&gt; items)</code>).</p>
+
+  <h3>Kafka Streams « RUNNING » mais les fenêtres restent à 0</h3>
+  <p><strong>Symptôme</strong> : analytics-service est <em>healthy</em>, le flux SSE répond, mais tous les compteurs valent 0. Les logs contiennent :</p>
+  <script type="text/x-code" data-lang="bash">
+    java.lang.UnsatisfiedLinkError: /tmp/librocksdbjni...so: Error loading shared library libstdc++.so.6: No such file or directory
+    Exception in thread "orders-analytics-...-StreamThread-2" java.lang.NoClassDefFoundError: Could not initialize class org.rocksdb.DBOptions
+  </script>
+  <p><strong>Cause</strong> : le state store de fenêtres est stocké dans RocksDB, une bibliothèque native C++. L'image <code>eclipse-temurin:21-jre-alpine</code> ne contient pas <code>libstdc++</code> : le thread de traitement meurt au premier message (le service reste « healthy » car le gestionnaire d'erreurs remplace le thread).</p>
+  <p><strong>Solution</strong> : <code>RUN apk add --no-cache libstdc++</code> dans le Dockerfile d'analytics-service (voir <a href="13-docker.html">étape 13</a>).</p>
+
+  <h3>Les messages d'erreur commencent par « An exception was thrown by the remote message handling component »</h3>
+  <p><strong>Cause</strong> : une exception levée dans un agrégat est renvoyée à l'appelant via Axon Server, qui préfixe son message.</p>
+  <p><strong>Solution</strong> : <code>GlobalExceptionHandler.rootMessage()</code> retire ce préfixe, le front affiche directement « Stock insuffisant : 20 disponible(s) ».</p>
+
+  <h3>« ports are not available … 0.0.0.0:3306 »</h3>
+  <p><strong>Cause</strong> : un MySQL (ou XAMPP / WAMP) tourne déjà sur la machine et occupe le port 3306.</p>
+  <p><strong>Solution</strong> : le conteneur MySQL est publié sur le port <strong>3307</strong> de l'hôte (<code>"${MYSQL_HOST_PORT:-3307}:3306"</code>). Les conteneurs, eux, utilisent toujours <code>mysql:3306</code>. Changez <code>MYSQL_HOST_PORT</code> dans <code>.env</code> si 3307 est pris aussi. Même logique pour les autres ports (8080, 9092…) : modifiez la partie gauche de <code>ports:</code>.</p>
+
+  <h3>Le build Docker échoue : « Premature end of Content-Length delimited message body »</h3>
+  <p><strong>Cause</strong> : coupure réseau pendant le téléchargement d'une dépendance Maven (8 builds en parallèle au premier lancement).</p>
+  <p><strong>Solution</strong> : relancer. Le cache BuildKit garde ce qui est déjà téléchargé ; limiter le parallélisme aide sur une connexion lente :</p>
+  <div class="tabs">
+    <div class="tab" data-label="Linux / macOS / Git Bash">
+      <script type="text/x-code" data-lang="bash">COMPOSE_PARALLEL_LIMIT=2 docker compose up -d --build</script>
+    </div>
+    <div class="tab" data-label="PowerShell">
+      <script type="text/x-code" data-lang="bash">$env:COMPOSE_PARALLEL_LIMIT=2; docker compose up -d --build</script>
+    </div>
+  </div>
+
+  <h2>Erreurs courantes</h2>
+  <table>
+    <thead><tr><th>Symptôme</th><th>Cause probable</th><th>Solution</th></tr></thead>
+    <tbody>
+      <tr><td>Un service s'arrête au démarrage : <em>Could not resolve placeholder 'jwt.secret'</em> ou <em>config server not available</em></td><td>Le Config Service n'était pas joignable.</td><td>Démarrer <code>discovery-service</code> puis <code>config-service</code> avant les autres (en local) ; dans Docker, <code>depends_on</code> s'en charge.</td></tr>
+      <tr><td>404 ou 503 sur <code>/CUSTOMER-SERVICE/...</code> juste après le démarrage</td><td>Le service n'est pas encore dans Eureka ou dans le cache de la gateway.</td><td>Attendre 10 à 20 s (cache réglé à 5 s), vérifier sur <a href="http://localhost:8761">localhost:8761</a>.</td></tr>
+      <tr><td>401 sur toutes les requêtes</td><td>Token absent, expiré (8 h) ou signé avec un autre secret.</td><td>Se reconnecter ; vérifier que tous les services reçoivent le même <code>JWT_SECRET</code>.</td></tr>
+      <tr><td>403</td><td>Action réservée à l'administrateur.</td><td>Se connecter avec <code>admin</code>.</td></tr>
+      <tr><td>Une commande vient d'être créée mais la liste ne l'affiche pas</td><td>Cohérence à terme : la projection n'a pas encore traité l'événement.</td><td>Normal pendant quelques millisecondes ; le front relit après un court délai. Si cela persiste, regarder les logs de la projection.</td></tr>
+      <tr><td>« Client introuvable » / « Produit introuvable » à la création d'une commande</td><td>Identifiant inexistant, ou customer / inventory pas encore démarré.</td><td>Vérifier <code>/queries/customers</code> et <code>/queries/products</code>.</td></tr>
+      <tr><td>Erreur de connexion à Axon Server (<em>AxonServerException</em>, <em>UNAVAILABLE</em>)</td><td>Axon Server pas démarré ou mauvaise adresse.</td><td><code>docker compose up -d axonserver</code> ; <code>AXON_SERVER=localhost:8124</code> en local.</td></tr>
+      <tr><td>Kafka : <em>Connection to node 1 (localhost:9092) could not be established</em> depuis un conteneur</td><td>Le conteneur utilise le listener externe.</td><td>Dans Docker, <code>KAFKA_BROKERS=kafka:29092</code> (voir <a href="01-infrastructure.html">étape 1</a>).</td></tr>
+      <tr><td>Le tableau de bord temps réel ne bouge pas derrière nginx</td><td>nginx met la réponse SSE en tampon.</td><td><code>proxy_buffering off</code> dans <code>nginx.conf</code>.</td></tr>
+      <tr><td>Données incohérentes après de nombreux essais</td><td>Event Store et bases de lecture désynchronisés (volume supprimé d'un côté seulement).</td><td>Tout remettre à zéro : <code>docker compose down -v</code> puis <code>up -d</code>. Les données de démo sont recréées.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Outils de diagnostic</h2>
+  <script type="text/x-code" data-lang="bash">
+    docker compose ps                                  # santé de chaque conteneur
+    docker compose logs -f order-service               # logs d'un service
+    docker compose logs analytics-service | grep -i "error\|exception"
+    curl http://localhost:8888/order-service/default    # configuration réellement servie
+    curl http://localhost:8083/actuator/health          # santé détaillée (base, Axon, Kafka...)
+  </script>
+  <p>Le tableau de bord d'Axon Server (<a href="http://localhost:8024">localhost:8024</a>) montre les applications connectées, les gestionnaires de commandes et de requêtes enregistrés, et permet de chercher des événements (<em>Search</em>).</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

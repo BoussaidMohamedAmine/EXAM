@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Référence API · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Référence API</h1>
+  <p class="lead">Tous les endpoints, accessibles via la gateway : <code>http://localhost:9999/&lt;SERVICE&gt;/...</code> (ou <code>/api/&lt;SERVICE&gt;/...</code> derrière nginx). Sauf mention contraire, un token <code>Authorization: Bearer ...</code> est requis.</p>
+
+  <h2>Conventions</h2>
+  <ul>
+    <li><code>/commands/**</code> : partie Command. Une création renvoie <strong>201</strong> et l'identifiant en texte brut.</li>
+    <li><code>/queries/**</code> : partie Query, réponses JSON.</li>
+    <li>Erreurs : JSON <code>{"status": 400, "message": "…"}</code>. 400 = règle métier ou validation, 401 = token absent ou expiré, 403 = rôle insuffisant, 404 = introuvable, 503 = service appelé indisponible.</li>
+  </ul>
+
+  <h2>AUTH-SERVICE</h2>
+  <table>
+    <thead><tr><th>Méthode</th><th>Chemin</th><th>Rôle</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge green">POST</span></td><td><code>/auth/login</code></td><td>public</td><td><code>{username, password}</code> → <code>{accessToken, tokenType, expiresIn, user}</code></td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/auth/me</code></td><td>connecté</td><td>Utilisateur du token</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/auth/users</code></td><td>ADMIN</td><td>Liste des comptes</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/auth/users</code></td><td>ADMIN</td><td><code>{username, password, role, fullName}</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>CUSTOMER-SERVICE</h2>
+  <table>
+    <thead><tr><th>Méthode</th><th>Chemin</th><th>Rôle</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/customers</code></td><td>connecté</td><td>Tous les clients</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/customers/{id}</code></td><td>connecté</td><td>Un client (404 si absent)</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/customers</code></td><td>ADMIN</td><td><code>{name, address, email, phone}</code> → id</td></tr>
+      <tr><td><span class="badge orange">PUT</span></td><td><code>/commands/customers/{id}</code></td><td>ADMIN</td><td>Modifier</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/commands/customers/{id}/events</code></td><td>connecté</td><td>Historique de l'Event Store</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/config</code></td><td>connecté</td><td>Démo du Config Service</td></tr>
+    </tbody>
+  </table>
+
+  <h2>INVENTORY-SERVICE</h2>
+  <table>
+    <thead><tr><th>Méthode</th><th>Chemin</th><th>Rôle</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/categories</code></td><td>connecté</td><td>Catégories</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/categories/{id}</code></td><td>connecté</td><td>Une catégorie</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/categories/{id}/products</code></td><td>connecté</td><td>Produits d'une catégorie</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/products</code></td><td>connecté</td><td>Produits (avec leur catégorie)</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/products/{id}</code></td><td>connecté</td><td>Un produit</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/categories</code></td><td>ADMIN</td><td><code>{name, description}</code></td></tr>
+      <tr><td><span class="badge orange">PUT</span></td><td><code>/commands/categories/{id}</code></td><td>ADMIN</td><td>Modifier</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/products</code></td><td>ADMIN</td><td><code>{name, price, quantity, state?, categoryId}</code></td></tr>
+      <tr><td><span class="badge orange">PUT</span></td><td><code>/commands/products/{id}</code></td><td>ADMIN</td><td>Nom, prix, catégorie</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/products/{id}/stock/add</code></td><td>ADMIN</td><td><code>{quantity}</code></td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/products/{id}/stock/remove</code></td><td>ADMIN</td><td><code>{quantity}</code> (400 si stock insuffisant)</td></tr>
+      <tr><td><span class="badge orange">PUT</span></td><td><code>/commands/products/{id}/state</code></td><td>ADMIN</td><td><code>{state}</code> : DISPONIBLE, RUPTURE, PRODUCTION, ABANDON</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/commands/products/{id}/events</code></td><td>connecté</td><td>Historique</td></tr>
+    </tbody>
+  </table>
+
+  <h2>ORDER-SERVICE</h2>
+  <table>
+    <thead><tr><th>Méthode</th><th>Chemin</th><th>Rôle</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/orders</code></td><td>connecté</td><td>Commandes, les plus récentes d'abord ; <code>?customerId=C-001</code> pour filtrer</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/queries/orders/{id}</code></td><td>connecté</td><td>Une commande avec ses lignes</td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/commands/orders</code></td><td>connecté</td><td>Passer une commande (voir ci-dessous)</td></tr>
+      <tr><td><span class="badge orange">PUT</span></td><td><code>/commands/orders/{id}/status</code></td><td>ADMIN</td><td><code>{status}</code> ; 400 si la transition est interdite</td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/commands/orders/{id}/events</code></td><td>connecté</td><td>Historique</td></tr>
+    </tbody>
+  </table>
+  <script type="text/x-code" data-lang="json" data-file="POST /commands/orders — corps">
+    {
+      "customerId": "C-002",
+      "deliveryAddress": "5 Rue Allal Ben Abdellah, Rabat",
+      "deliveryDate": "2026-12-15",
+      "lines": [
+        { "productId": "P-001", "quantity": 1, "discount": 10 },
+        { "productId": "P-007", "quantity": 2, "discount": 0 }
+      ]
+    }
+  </script>
+  <script type="text/x-code" data-lang="json" data-file="GET /queries/orders/{id} — réponse">
+    {
+      "id": "3f6c1a52-...",
+      "customerId": "C-002",
+      "customerName": "Amine Boussaid",
+      "orderDate": "2026-11-30T13:12:04.512Z",
+      "deliveryDate": "2026-12-15",
+      "deliveryAddress": "5 Rue Allal Ben Abdellah, Rabat",
+      "status": "CREEE",
+      "total": 9050.0,
+      "lines": [
+        { "id": "…", "productId": "P-001", "productName": "Laptop HP EliteBook", "quantity": 1, "unitPrice": 9500.0, "discount": 10.0, "amount": 8550.0 },
+        { "id": "…", "productId": "P-007", "productName": "Chargeur USB-C 65W", "quantity": 2, "unitPrice": 250.0, "discount": 0.0, "amount": 500.0 }
+      ]
+    }
+  </script>
+
+  <h2>ANALYTICS-SERVICE</h2>
+  <table>
+    <thead><tr><th>Méthode</th><th>Chemin</th><th>Rôle</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/analytics/stream</code></td><td>connecté</td><td>Server-Sent Events, un message par seconde : <code>{windowSeconds, current, windows[12], streamsState}</code></td></tr>
+      <tr><td><span class="badge blue">GET</span></td><td><code>/analytics/windows?count=12</code></td><td>connecté</td><td>Les N dernières fenêtres <code>[{start, end, count, total}]</code></td></tr>
+      <tr><td><span class="badge green">POST</span></td><td><code>/analytics/simulate?count=30</code></td><td>ADMIN</td><td>Publie N commandes de test dans Kafka (~10 s)</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Topics Kafka</h2>
+  <table>
+    <thead><tr><th>Topic</th><th>Producteur</th><th>Consommateur</th><th>Message</th></tr></thead>
+    <tbody>
+      <tr><td><code>orders</code></td><td>order-service (et la simulation)</td><td>analytics-service</td><td><code>{orderId, customerId, customerName, total, itemsCount, date}</code></td></tr>
+      <tr><td><code>orders-stats</code></td><td>analytics-service</td><td>(libre)</td><td>clé <code>ALL@&lt;début&gt;</code>, valeur <code>{start, end, count, total}</code></td></tr>
+    </tbody>
+  </table>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

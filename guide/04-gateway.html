@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gateway · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 4 · Gateway Service</h1>
+  <p class="lead">Un point d'entrée unique pour le front : la gateway reçoit toutes les requêtes et les relaie vers le bon micro-service, trouvé dans Eureka.</p>
+
+  <h2>Pourquoi ?</h2>
+  <p>Sans gateway, le front devrait connaître l'adresse de 6 services et chacun gérer le CORS. Avec <strong>Spring Cloud Gateway</strong>, le front ne parle qu'à <code>localhost:9999</code>. Le <strong>routage dynamique</strong> (comme dans l'exemplaire) évite même d'écrire les routes : chaque service enregistré dans Eureka obtient automatiquement la route <code>/NOM-DU-SERVICE/**</code>.</p>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Dépendances</h3>
+      <script type="text/x-code" data-lang="xml" data-file="gateway-service/pom.xml (extrait)">
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-config</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
+        </dependency>
+      </script>
+      <p>La gateway est <strong>réactive</strong> (WebFlux, Netty) : elle ne bloque pas un thread par requête, ce qui convient à un composant qui ne fait que relayer — et en particulier aux flux SSE de longue durée d'analytics-service.</p>
+    </li>
+    <li>
+      <h3>Routage dynamique via Eureka</h3>
+      <script type="text/x-code" data-lang="java" data-file="gateway-service/src/main/java/ma/enset/ecom/gatewayservice/GatewayServiceApplication.java">
+        @SpringBootApplication
+        public class GatewayServiceApplication {
+
+            public static void main(String[] args) {
+                SpringApplication.run(GatewayServiceApplication.class, args);
+            }
+
+            /**
+             * Routage DYNAMIQUE : une route est créée pour chaque service enregistré dans Eureka.
+             * http://localhost:9999/CUSTOMER-SERVICE/queries/customers -> customer-service /queries/customers
+             */
+            @Bean
+            DiscoveryClientRouteDefinitionLocator dynamicRoutes(ReactiveDiscoveryClient rdc, DiscoveryLocatorProperties dlp) {
+                return new DiscoveryClientRouteDefinitionLocator(rdc, dlp);
+            }
+        }
+      </script>
+      <p>Pour chaque service, le locator crée un prédicat <code>Path=/SERVICE-ID/**</code>, un filtre qui retire ce préfixe, et une URI <code>lb://SERVICE-ID</code> : <code>lb</code> signifie que Spring Cloud LoadBalancer choisit une instance parmi celles d'Eureka.</p>
+    </li>
+    <li>
+      <h3>Configuration (dans config-repo)</h3>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/gateway-service.properties">
+        # ---- Gateway ----
+        spring.cloud.discovery.enabled=true
+        spring.cloud.loadbalancer.cache.ttl=5s
+        # CORS global (le front Angular en dev tourne sur http://localhost:4200)
+        spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allowed-origin-patterns=*
+        spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allowed-methods=*
+        spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allowed-headers=*
+        # Évite les en-têtes CORS en double si un service en ajoute aussi
+        spring.cloud.gateway.server.webflux.default-filters[0]=DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_UNIQUE
+      </script>
+      <ul>
+        <li><strong>CORS</strong> (<em>Cross-Origin Resource Sharing</em>) : un navigateur bloque les appels d'une page de <code>localhost:4200</code> vers <code>localhost:9999</code> sauf si le serveur l'autorise. Le CORS est géré une seule fois, ici. En production, nginx sert le front et l'API sur la même origine : le CORS n'intervient plus.</li>
+        <li><code>loadbalancer.cache.ttl=5s</code> : la liste des instances est rafraîchie toutes les 5 s au lieu de 35, ce qui évite des 404/503 dans la minute qui suit le démarrage d'un service.</li>
+      </ul>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    cd gateway-service && ./mvnw spring-boot:run
+
+    # Une fois customer-service démarré (étape 6) et un token obtenu (étape 10) :
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/CUSTOMER-SERVICE/queries/customers
+  </script>
+  <div class="callout tip">
+    <i class="bi bi-lightbulb"></i>
+    <div><strong>Majuscules</strong><p>Eureka stocke les noms de services en majuscules ; les routes générées sont donc <code>/CUSTOMER-SERVICE/**</code>, <code>/ORDER-SERVICE/**</code>… C'est pour cela que <code>api.config.ts</code> du front les écrit ainsi.</p></div>
+  </div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

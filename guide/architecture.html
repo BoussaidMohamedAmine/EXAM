@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Architecture & classes · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Architecture & diagramme de classes</h1>
+  <p class="lead">Les réponses aux questions 1 et 2 de l'énoncé : l'architecture technique du système, le rôle de chaque composant, le diagramme de classes global et le parcours d'une commande à travers les services.</p>
+
+  <h2 id="architecture-technique">Architecture technique</h2>
+  <figure class="diagram">
+    <svg viewBox="0 0 1000 470" role="img" aria-label="Architecture technique" font-family="Inter, system-ui, sans-serif">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#8b8ba3" />
+        </marker>
+        <marker id="arrv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#7c5cff" />
+        </marker>
+        <marker id="arro" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#d97706" />
+        </marker>
+        <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#8b6cff" /><stop offset="1" stop-color="#5534d6" />
+        </linearGradient>
+      </defs>
+
+      <!-- Flèches : front -> gateway -->
+      <line x1="500" y1="76" x2="500" y2="118" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <!-- Eureka / Config <-> gateway (pointillés) -->
+      <line x1="230" y1="148" x2="408" y2="148" stroke="#8b8ba3" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr)" />
+      <line x1="770" y1="148" x2="592" y2="148" stroke="#8b8ba3" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr)" />
+      <!-- gateway -> services -->
+      <line x1="470" y1="176" x2="100" y2="238" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <line x1="485" y1="176" x2="295" y2="238" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <line x1="500" y1="176" x2="490" y2="238" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <line x1="515" y1="176" x2="685" y2="238" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <line x1="530" y1="176" x2="880" y2="238" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <!-- services -> stockage -->
+      <line x1="100" y1="300" x2="100" y2="368" stroke="#8b8ba3" stroke-width="1.6" marker-end="url(#arr)" />
+      <line x1="295" y1="300" x2="295" y2="368" stroke="#7c5cff" stroke-width="1.8" marker-end="url(#arrv)" />
+      <line x1="490" y1="300" x2="490" y2="368" stroke="#7c5cff" stroke-width="1.8" marker-end="url(#arrv)" />
+      <line x1="665" y1="300" x2="665" y2="368" stroke="#7c5cff" stroke-width="1.8" marker-end="url(#arrv)" />
+      <line x1="715" y1="300" x2="830" y2="368" stroke="#d97706" stroke-width="1.8" marker-end="url(#arro)" />
+      <line x1="880" y1="368" x2="880" y2="302" stroke="#d97706" stroke-width="1.8" marker-end="url(#arro)" />
+
+      <!-- Front -->
+      <rect x="400" y="20" width="200" height="56" rx="12" fill="#fff" stroke="#dedeea" />
+      <text x="500" y="44" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">Angular + nginx</text>
+      <text x="500" y="62" text-anchor="middle" font-size="11" fill="#8b8ba3">navigateur · :8080 (dev :4200)</text>
+
+      <!-- Ligne 2 -->
+      <rect x="40" y="120" width="190" height="56" rx="12" fill="#fff" stroke="#dedeea" />
+      <text x="135" y="144" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">discovery-service</text>
+      <text x="135" y="162" text-anchor="middle" font-size="11" fill="#8b8ba3">Eureka · :8761</text>
+
+      <rect x="410" y="120" width="180" height="56" rx="12" fill="url(#brand)" />
+      <text x="500" y="144" text-anchor="middle" font-size="13" font-weight="600" fill="#fff">gateway-service</text>
+      <text x="500" y="162" text-anchor="middle" font-size="11" fill="#ece8ff">Spring Cloud Gateway · :9999</text>
+
+      <rect x="770" y="120" width="190" height="56" rx="12" fill="#fff" stroke="#dedeea" />
+      <text x="865" y="144" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">config-service</text>
+      <text x="865" y="162" text-anchor="middle" font-size="11" fill="#8b8ba3">Config Server · :8888</text>
+
+      <!-- Ligne 3 : services -->
+      <rect x="20" y="240" width="160" height="60" rx="12" fill="#fff" stroke="#dedeea" />
+      <text x="100" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">auth-service</text>
+      <text x="100" y="282" text-anchor="middle" font-size="11" fill="#8b8ba3">JWT · :8084</text>
+
+      <rect x="215" y="240" width="160" height="60" rx="12" fill="#f5f3ff" stroke="#7c5cff" />
+      <text x="295" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">customer-service</text>
+      <text x="295" y="282" text-anchor="middle" font-size="11" fill="#8b8ba3">Command | Query · :8081</text>
+
+      <rect x="410" y="240" width="160" height="60" rx="12" fill="#f5f3ff" stroke="#7c5cff" />
+      <text x="490" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">inventory-service</text>
+      <text x="490" y="282" text-anchor="middle" font-size="11" fill="#8b8ba3">Command | Query · :8082</text>
+
+      <rect x="605" y="240" width="160" height="60" rx="12" fill="#f5f3ff" stroke="#7c5cff" />
+      <text x="685" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">order-service</text>
+      <text x="685" y="282" text-anchor="middle" font-size="11" fill="#8b8ba3">Command | Query · :8083</text>
+
+      <rect x="800" y="240" width="160" height="60" rx="12" fill="#fff7ef" stroke="#d97706" />
+      <text x="880" y="264" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">analytics-service</text>
+      <text x="880" y="282" text-anchor="middle" font-size="11" fill="#8b8ba3">Kafka Streams · :8085</text>
+
+      <!-- Ligne 4 : stockage / bus -->
+      <rect x="20" y="370" width="170" height="70" rx="12" fill="#fff" stroke="#dedeea" />
+      <text x="105" y="396" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">MySQL :3306</text>
+      <text x="105" y="414" text-anchor="middle" font-size="10.5" fill="#8b8ba3">auth_db · customer_db</text>
+      <text x="105" y="429" text-anchor="middle" font-size="10.5" fill="#8b8ba3">inventory_db · order_db</text>
+
+      <rect x="215" y="370" width="550" height="70" rx="12" fill="url(#brand)" />
+      <text x="490" y="396" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Axon Server · :8024 (UI) · :8124 (gRPC)</text>
+      <text x="490" y="416" text-anchor="middle" font-size="11" fill="#ece8ff">Event Store · Command Bus · Query Bus · Event Bus</text>
+      <text x="490" y="431" text-anchor="middle" font-size="11" fill="#ece8ff">(les bases de lecture des 3 services sont dans MySQL)</text>
+
+      <rect x="790" y="370" width="190" height="70" rx="12" fill="#fff7ef" stroke="#d97706" />
+      <text x="885" y="396" text-anchor="middle" font-size="13" font-weight="600" fill="#1c1b2e">Kafka :9092</text>
+      <text x="885" y="414" text-anchor="middle" font-size="11" fill="#8b8ba3">topics orders</text>
+      <text x="885" y="429" text-anchor="middle" font-size="11" fill="#8b8ba3">et orders-stats</text>
+    </svg>
+    <figcaption>Gris : HTTP (REST) · pointillés : enregistrement Eureka et chargement de la configuration (tous les services Spring le font, seule la gateway est reliée pour la lisibilité) · violet : commandes, requêtes et événements Axon · orange : flux Kafka. Tous les services Command/Query écrivent aussi leur base de lecture dans MySQL.</figcaption>
+  </figure>
+
+  <h3>Le rôle de chaque composant</h3>
+  <table>
+    <thead><tr><th>Composant</th><th>Port</th><th>Rôle</th></tr></thead>
+    <tbody>
+      <tr><td><strong>angular-front</strong></td><td>8080</td><td>Interface web. En production, nginx sert les fichiers et relaie <code>/api/**</code> vers la gateway.</td></tr>
+      <tr><td><strong>gateway-service</strong></td><td>9999</td><td>Point d'entrée unique. Crée une route par service trouvé dans Eureka : <code>/ORDER-SERVICE/**</code> → order-service.</td></tr>
+      <tr><td><strong>discovery-service</strong></td><td>8761</td><td>Annuaire Eureka : chaque service y déclare son adresse ; la gateway et OpenFeign y cherchent les services par leur nom.</td></tr>
+      <tr><td><strong>config-service</strong></td><td>8888</td><td>Configuration centralisée : sert les fichiers du dossier <code>config-repo/</code> (Eureka, JWT, bases, Axon, Kafka).</td></tr>
+      <tr><td><strong>auth-service</strong></td><td>8084</td><td>Comptes utilisateurs (MySQL) et émission des tokens JWT.</td></tr>
+      <tr><td><strong>customer-service</strong></td><td>8081</td><td>Clients. Partie Command (agrégat <code>CustomerAggregate</code>) + partie Query (table <code>customer</code>).</td></tr>
+      <tr><td><strong>inventory-service</strong></td><td>8082</td><td>Catégories et produits, stock et état. Deux agrégats : <code>CategoryAggregate</code>, <code>ProductAggregate</code>.</td></tr>
+      <tr><td><strong>order-service</strong></td><td>8083</td><td>Commandes et lignes de commande, cycle de vie des statuts. Appelle customer et inventory (Feign), publie chaque commande dans Kafka.</td></tr>
+      <tr><td><strong>analytics-service</strong></td><td>8085</td><td>Kafka Streams : nombre et total des commandes par fenêtre de 5 s, exposés en Server-Sent Events.</td></tr>
+      <tr><td><strong>Axon Server</strong></td><td>8024 / 8124</td><td>Event Store (stockage des événements) et routage des commandes, requêtes et événements entre les services.</td></tr>
+      <tr><td><strong>Kafka</strong></td><td>9092</td><td>Broker de messages pour l'intégration asynchrone avec l'analytique.</td></tr>
+      <tr><td><strong>MySQL</strong></td><td>3306</td><td>Une base par service (<em>database per service</em>) : les modèles de lecture et les comptes.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Découpage Command / Query dans chaque service</h3>
+  <p>L'énoncé demande que chaque micro-service soit découpé en deux parties indépendantes. Dans le code, cela se traduit par trois paquets :</p>
+  <pre class="tree"><b>ma.enset.ecom.orderservice/</b>
+├── <b>commonapi/</b>      <em># le contrat : commandes, événements, requêtes, DTO, enums</em>
+├── <b>command/</b>        <em># partie ÉCRITURE : agrégat + API /commands/** (+ clients Feign)</em>
+│   ├── aggregates/
+│   ├── controllers/
+│   └── feign/
+├── <b>query/</b>          <em># partie LECTURE : entités JPA, projection, query handlers, API /queries/**</em>
+│   ├── entities/
+│   ├── repositories/
+│   ├── handlers/
+│   └── controllers/
+├── <b>kafka/</b>          <em># pont Axon → Kafka (order-service seulement)</em>
+├── security/
+└── exceptions/</pre>
+  <p>Les deux parties ne s'appellent jamais directement : la partie Command publie des événements, la partie Query les écoute. Elles pourraient être déployées dans deux applications distinctes sans changer leur code, puisqu'elles ne communiquent que par Axon Server.</p>
+
+  <h2 id="diagramme-de-classes-global">Diagramme de classes global</h2>
+  <p>Les classes des modèles de lecture (entités JPA) de chaque service, et les liens <em>logiques</em> entre services. Il n'y a pas de clé étrangère entre bases : une commande garde l'identifiant du client et des produits, ainsi qu'une copie de leur nom et de leur prix au moment de la commande.</p>
+  <figure class="diagram">
+    <svg viewBox="0 0 1000 720" role="img" aria-label="Diagramme de classes global" font-family="Inter, system-ui, sans-serif">
+      <defs>
+        <marker id="arrc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#d97706" />
+        </marker>
+        <marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#8b8ba3" />
+        </marker>
+      </defs>
+
+      <!-- Fonds des paquets -->
+      <rect x="10" y="14" width="300" height="696" rx="16" fill="#f5f3ff" />
+      <rect x="350" y="14" width="300" height="696" rx="16" fill="#f5f3ff" />
+      <rect x="690" y="14" width="300" height="696" rx="16" fill="#f5f3ff" />
+      <text x="160" y="38" text-anchor="middle" font-size="12" font-weight="700" fill="#5534d6">customer-service · auth-service</text>
+      <text x="500" y="38" text-anchor="middle" font-size="12" font-weight="700" fill="#5534d6">inventory-service</text>
+      <text x="840" y="38" text-anchor="middle" font-size="12" font-weight="700" fill="#5534d6">order-service</text>
+
+      <!-- Relations -->
+      <path d="M760,80 V60 H160 V80" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrc)" />
+      <text x="460" y="54" text-anchor="middle" font-size="11" fill="#d97706">Order.customerId → Customer.id (via Feign)</text>
+      <line x1="700" y1="420" x2="652" y2="330" stroke="#d97706" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrc)" />
+      <text x="675" y="400" text-anchor="middle" font-size="10" fill="#d97706" transform="rotate(62 675 400)">productId</text>
+      <line x1="500" y1="200" x2="500" y2="260" stroke="#8b8ba3" stroke-width="1.6" />
+      <text x="510" y="216" font-size="11" fill="#1c1b2e">1</text>
+      <text x="510" y="254" font-size="11" fill="#1c1b2e">*</text>
+      <line x1="840" y1="286" x2="840" y2="340" stroke="#8b8ba3" stroke-width="1.6" />
+      <text x="850" y="302" font-size="11" fill="#1c1b2e">1</text>
+      <text x="850" y="334" font-size="11" fill="#1c1b2e">*</text>
+      <line x1="500" y1="415" x2="500" y2="468" stroke="#8b8ba3" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrg)" />
+      <line x1="160" y1="440" x2="160" y2="478" stroke="#8b8ba3" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrg)" />
+
+      <!-- Customer -->
+      <rect x="20" y="80" width="280" height="140" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="20" y="80" width="280" height="30" rx="10" fill="#7c5cff" />
+      <text x="160" y="100" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Customer</text>
+      <text x="34" y="132" font-size="12" fill="#1c1b2e">id : String</text>
+      <text x="34" y="150" font-size="12" fill="#1c1b2e">name : String</text>
+      <text x="34" y="168" font-size="12" fill="#1c1b2e">address : String</text>
+      <text x="34" y="186" font-size="12" fill="#1c1b2e">email : String</text>
+      <text x="34" y="204" font-size="12" fill="#1c1b2e">phone : String</text>
+
+      <!-- AppUser -->
+      <rect x="20" y="300" width="280" height="140" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="20" y="300" width="280" height="30" rx="10" fill="#8b8ba3" />
+      <text x="160" y="320" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">AppUser (auth-service)</text>
+      <text x="34" y="352" font-size="12" fill="#1c1b2e">id : Long</text>
+      <text x="34" y="370" font-size="12" fill="#1c1b2e">username : String</text>
+      <text x="34" y="388" font-size="12" fill="#1c1b2e">password : String (BCrypt)</text>
+      <text x="34" y="406" font-size="12" fill="#1c1b2e">role : Role</text>
+      <text x="34" y="424" font-size="12" fill="#1c1b2e">fullName : String</text>
+
+      <!-- Role -->
+      <rect x="20" y="480" width="280" height="80" rx="10" fill="#fff" stroke="#dedeea" />
+      <text x="160" y="500" text-anchor="middle" font-size="11" fill="#8b8ba3">«enumeration»</text>
+      <text x="160" y="516" text-anchor="middle" font-size="13" font-weight="700" fill="#1c1b2e">Role</text>
+      <text x="34" y="538" font-size="12" fill="#1c1b2e">ADMIN · USER</text>
+
+      <!-- Category -->
+      <rect x="360" y="100" width="280" height="100" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="360" y="100" width="280" height="30" rx="10" fill="#7c5cff" />
+      <text x="500" y="120" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Category</text>
+      <text x="374" y="152" font-size="12" fill="#1c1b2e">id : String</text>
+      <text x="374" y="170" font-size="12" fill="#1c1b2e">name : String</text>
+      <text x="374" y="188" font-size="12" fill="#1c1b2e">description : String</text>
+
+      <!-- Product -->
+      <rect x="360" y="260" width="280" height="155" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="360" y="260" width="280" height="30" rx="10" fill="#7c5cff" />
+      <text x="500" y="280" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Product</text>
+      <text x="374" y="312" font-size="12" fill="#1c1b2e">id : String</text>
+      <text x="374" y="330" font-size="12" fill="#1c1b2e">name : String</text>
+      <text x="374" y="348" font-size="12" fill="#1c1b2e">price : double</text>
+      <text x="374" y="366" font-size="12" fill="#1c1b2e">quantity : int</text>
+      <text x="374" y="384" font-size="12" fill="#1c1b2e">state : ProductState</text>
+      <text x="374" y="402" font-size="12" fill="#1c1b2e">category : Category</text>
+
+      <!-- ProductState -->
+      <rect x="360" y="470" width="280" height="110" rx="10" fill="#fff" stroke="#dedeea" />
+      <text x="500" y="490" text-anchor="middle" font-size="11" fill="#8b8ba3">«enumeration»</text>
+      <text x="500" y="506" text-anchor="middle" font-size="13" font-weight="700" fill="#1c1b2e">ProductState</text>
+      <text x="374" y="530" font-size="12" fill="#1c1b2e">DISPONIBLE · RUPTURE</text>
+      <text x="374" y="550" font-size="12" fill="#1c1b2e">PRODUCTION · ABANDON</text>
+
+      <!-- Order -->
+      <rect x="700" y="80" width="280" height="206" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="700" y="80" width="280" height="30" rx="10" fill="#7c5cff" />
+      <text x="840" y="100" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Order</text>
+      <text x="714" y="132" font-size="12" fill="#1c1b2e">id : String</text>
+      <text x="714" y="150" font-size="12" fill="#1c1b2e">customerId : String</text>
+      <text x="714" y="168" font-size="12" fill="#1c1b2e">customerName : String</text>
+      <text x="714" y="186" font-size="12" fill="#1c1b2e">orderDate : Instant</text>
+      <text x="714" y="204" font-size="12" fill="#1c1b2e">deliveryDate : LocalDate</text>
+      <text x="714" y="222" font-size="12" fill="#1c1b2e">deliveryAddress : String</text>
+      <text x="714" y="240" font-size="12" fill="#1c1b2e">status : OrderStatus</text>
+      <text x="714" y="258" font-size="12" fill="#1c1b2e">total : double</text>
+      <text x="714" y="276" font-size="12" fill="#1c1b2e">lines : List&lt;OrderLine&gt;</text>
+
+      <!-- OrderLine -->
+      <rect x="700" y="340" width="280" height="188" rx="10" fill="#fff" stroke="#dedeea" />
+      <rect x="700" y="340" width="280" height="30" rx="10" fill="#7c5cff" />
+      <text x="840" y="360" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">OrderLine</text>
+      <text x="714" y="392" font-size="12" fill="#1c1b2e">id : String</text>
+      <text x="714" y="410" font-size="12" fill="#1c1b2e">productId : String</text>
+      <text x="714" y="428" font-size="12" fill="#1c1b2e">productName : String</text>
+      <text x="714" y="446" font-size="12" fill="#1c1b2e">quantity : int</text>
+      <text x="714" y="464" font-size="12" fill="#1c1b2e">unitPrice : double</text>
+      <text x="714" y="482" font-size="12" fill="#1c1b2e">discount : double (%)</text>
+      <text x="714" y="500" font-size="12" fill="#1c1b2e">amount : double</text>
+      <text x="714" y="518" font-size="12" fill="#1c1b2e">order : Order</text>
+
+      <!-- OrderStatus -->
+      <rect x="700" y="560" width="280" height="130" rx="10" fill="#fff" stroke="#dedeea" />
+      <text x="840" y="580" text-anchor="middle" font-size="11" fill="#8b8ba3">«enumeration»</text>
+      <text x="840" y="596" text-anchor="middle" font-size="13" font-weight="700" fill="#1c1b2e">OrderStatus</text>
+      <text x="714" y="620" font-size="12" fill="#1c1b2e">CREEE · ACTIVEE · ABANDONNEE</text>
+      <text x="714" y="640" font-size="12" fill="#1c1b2e">EN_PREPARATION · EXPEDIEE</text>
+      <text x="714" y="660" font-size="12" fill="#1c1b2e">LIVREE</text>
+      <text x="714" y="680" font-size="11" fill="#8b8ba3">+ nextStatuses() · canMoveTo()</text>
+    </svg>
+    <figcaption>Traits pleins : associations JPA dans un même service (1 → *) · pointillés orange : références logiques entre services (identifiant seulement) · pointillés gris : type énuméré.</figcaption>
+  </figure>
+
+  <h3>Côté Command : agrégats, commandes et événements</h3>
+  <p>La partie écriture n'a pas d'entités JPA : ses « classes » sont les agrégats Axon et les messages qu'ils échangent.</p>
+  <table>
+    <thead><tr><th>Agrégat</th><th>Commandes reçues</th><th>Événements produits</th></tr></thead>
+    <tbody>
+      <tr><td><code>CustomerAggregate</code></td><td>CreateCustomerCommand, UpdateCustomerCommand</td><td>CustomerCreatedEvent, CustomerUpdatedEvent</td></tr>
+      <tr><td><code>CategoryAggregate</code></td><td>CreateCategoryCommand, UpdateCategoryCommand</td><td>CategoryCreatedEvent, CategoryUpdatedEvent</td></tr>
+      <tr><td><code>ProductAggregate</code></td><td>CreateProductCommand, UpdateProductCommand, AddProductStockCommand, RemoveProductStockCommand, ChangeProductStateCommand</td><td>ProductCreatedEvent, ProductUpdatedEvent, ProductStockChangedEvent, ProductStateChangedEvent</td></tr>
+      <tr><td><code>OrderAggregate</code></td><td>CreateOrderCommand, ChangeOrderStatusCommand</td><td>OrderCreatedEvent, OrderStatusChangedEvent</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Déroulé : passer une commande</h2>
+  <p>Le scénario le plus complet, qui traverse presque tous les composants :</p>
+  <ol class="flow">
+    <li><span>Le navigateur envoie <code>POST /api/ORDER-SERVICE/commands/orders</code> avec le token JWT. nginx relaie vers la gateway, qui trouve order-service dans Eureka.</span></li>
+    <li><span>order-service vérifie le JWT, puis appelle <strong>customer-service</strong> et <strong>inventory-service</strong> avec OpenFeign (en relayant le token) : le client existe-t-il ? Les produits sont-ils disponibles, en stock, à quel prix ?</span></li>
+    <li><span>Le contrôleur envoie une <code>CreateOrderCommand</code> sur le <strong>Command Bus</strong> (Axon Server), qui la route vers l'<code>OrderAggregate</code>.</span></li>
+    <li><span>L'agrégat valide (au moins une ligne, date future, remise 0-100 %), calcule le total et applique un <code>OrderCreatedEvent</code>, stocké dans l'<strong>Event Store</strong>. La réponse HTTP 201 contient l'identifiant de la commande.</span></li>
+    <li><span>La <strong>projection</strong> <code>OrderEventHandler</code> reçoit l'événement et insère les lignes dans les tables <code>orders</code> / <code>order_line</code> de MySQL.</span></li>
+    <li><span>En parallèle, <code>OrderKafkaPublisher</code> publie un <code>OrderMessage</code> JSON dans le topic Kafka <code>orders</code>.</span></li>
+    <li><span><strong>analytics-service</strong> (Kafka Streams) ajoute la commande à la fenêtre de 5 s courante ; le tableau de bord, abonné au flux SSE, se met à jour dans la seconde.</span></li>
+    <li><span>Le front lit la commande via <code>GET /queries/orders/{id}</code> : la partie Query interroge MySQL à travers le <strong>Query Bus</strong>.</span></li>
+  </ol>
+
+  <h2>Choix d'architecture et leurs limites</h2>
+  <table>
+    <thead><tr><th>Choix</th><th>Pourquoi</th><th>Limite / évolution possible</th></tr></thead>
+    <tbody>
+      <tr><td>Command et Query dans la même application, paquets séparés</td><td>Simple à lancer et à déployer ; les deux parties ne communiquent que par Axon.</td><td>On ne peut pas les faire monter en charge séparément. Évolution : deux applications par service.</td></tr>
+      <tr><td>Axon Server = Event Store + bus</td><td>Une seule brique pour stocker les événements et router commandes / requêtes.</td><td>Tous les services partagent le contexte <code>default</code> ; d'où des identifiants d'agrégats uniques (UUID, <code>C-001</code>, <code>P-001</code>…).</td></tr>
+      <tr><td>Kafka pour l'analytique uniquement</td><td>L'énoncé impose Kafka Streams ; Axon reste le bus interne.</td><td>Le pont Axon → Kafka est en mode <em>subscribing</em> : un message peut être perdu si Kafka est arrêté à ce moment. Évolution : <em>outbox pattern</em> ou l'extension Axon Kafka.</td></tr>
+      <tr><td>Contrôles inter-services par Feign avant la commande</td><td>Prix et stock vérifiés au moment de la commande.</td><td>Le stock n'est pas décrémenté automatiquement. Évolution : une <em>Saga</em> Axon qui réserve le stock et annule la commande en cas d'échec.</td></tr>
+      <tr><td>JWT HS256 avec secret partagé</td><td>Même approche que l'exemplaire : aucun serveur d'identité à installer.</td><td>Tous les services connaissent le secret. Évolution : Keycloak (OAuth2/OIDC) avec clés asymétriques.</td></tr>
+      <tr><td>Bases de lecture alimentées de façon asynchrone</td><td>Cohérence à terme : la lecture est rapide et découplée.</td><td>Juste après une commande, la lecture peut avoir quelques millisecondes de retard (le front relit après un court délai).</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Structure du dépôt</h2>
+  <pre class="tree"><b>EXAM/</b>
+├── <b>config-repo/</b>          <em># fichiers servis par config-service</em>
+├── <b>config-service/</b>       <em># Spring Cloud Config Server :8888</em>
+├── <b>discovery-service/</b>    <em># Eureka :8761</em>
+├── <b>gateway-service/</b>      <em># Spring Cloud Gateway :9999</em>
+├── <b>auth-service/</b>         <em># comptes + JWT :8084</em>
+├── <b>customer-service/</b>     <em># clients (Axon) :8081</em>
+├── <b>inventory-service/</b>    <em># catégories, produits (Axon) :8082</em>
+├── <b>order-service/</b>        <em># commandes (Axon + Feign + Kafka) :8083</em>
+├── <b>analytics-service/</b>    <em># Kafka Streams :8085</em>
+├── <b>angular-front/</b>        <em># Angular 22 + nginx :8080</em>
+├── <b>docker/mysql/</b>init.sql <em># création des 4 bases</em>
+├── <b>guide/</b>                <em># ce guide</em>
+├── docker-compose.yml
+├── .env.example
+└── README.md</pre>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

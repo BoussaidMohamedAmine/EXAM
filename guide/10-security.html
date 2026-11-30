@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sécurité JWT · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 10 · Sécurité avec Spring Security et JWT</h1>
+  <p class="lead">Question 10 de l'énoncé, option « service d'authentification basé sur Spring Security et JWT » (comme l'exemplaire). auth-service vérifie le mot de passe et signe un token ; chaque micro-service vérifie ce token et applique les rôles.</p>
+
+  <h2>Notions clés</h2>
+  <ul>
+    <li><strong>JWT</strong> (<em>JSON Web Token</em>) : une chaîne <code>en-tête.contenu.signature</code>. Le contenu (claims) dit qui est l'utilisateur et ses rôles ; la signature prouve qu'il n'a pas été modifié.</li>
+    <li><strong>HS256</strong> : signature HMAC-SHA256 avec un <strong>secret partagé</strong>. Qui connaît le secret peut signer et vérifier.</li>
+    <li><strong>Stateless</strong> : aucun service ne garde de session ; chaque requête porte son token dans l'en-tête <code>Authorization: Bearer ...</code>.</li>
+    <li><strong>Resource server</strong> : service qui ne crée pas de tokens mais les vérifie (tous sauf auth-service).</li>
+  </ul>
+  <ol class="flow">
+    <li><span>Le front envoie <code>POST /AUTH-SERVICE/auth/login</code> avec identifiant et mot de passe.</span></li>
+    <li><span>auth-service compare le mot de passe au hash BCrypt en base et renvoie un JWT signé (valable 8 h) contenant <code>roles: ["ADMIN"]</code>.</span></li>
+    <li><span>Le front stocke le token et l'ajoute à chaque requête (intercepteur Angular).</span></li>
+    <li><span>Chaque service vérifie la signature avec le même secret, transforme <code>roles</code> en autorités <code>ROLE_ADMIN</code> et applique ses règles d'accès.</span></li>
+  </ol>
+
+  <h2>Rôles et droits</h2>
+  <table>
+    <thead><tr><th>Action</th><th>USER</th><th>ADMIN</th></tr></thead>
+    <tbody>
+      <tr><td>Lire clients, produits, commandes, analytique</td><td><span class="badge green">oui</span></td><td><span class="badge green">oui</span></td></tr>
+      <tr><td>Passer une commande</td><td><span class="badge green">oui</span></td><td><span class="badge green">oui</span></td></tr>
+      <tr><td>Créer / modifier clients, catégories, produits, stock, états</td><td><span class="badge red">non</span></td><td><span class="badge green">oui</span></td></tr>
+      <tr><td>Changer le statut d'une commande</td><td><span class="badge red">non</span></td><td><span class="badge green">oui</span></td></tr>
+      <tr><td>Simuler un flux Kafka</td><td><span class="badge red">non</span></td><td><span class="badge green">oui</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>auth-service : l'utilisateur</h3>
+      <script type="text/x-code" data-lang="java" data-file="auth-service/.../entities/AppUser.java">
+        @Entity
+        @Table(name = "app_users")
+        @Data @NoArgsConstructor @AllArgsConstructor @Builder
+        public class AppUser {
+            @Id
+            @GeneratedValue(strategy = GenerationType.IDENTITY)
+            private Long id;
+
+            @Column(unique = true, nullable = false)
+            private String username;
+
+            /** Mot de passe haché avec BCrypt : jamais renvoyé dans le JSON. */
+            @JsonIgnore
+            @Column(nullable = false)
+            private String password;
+
+            @Enumerated(EnumType.STRING)
+            @Column(nullable = false)
+            private Role role;
+
+            private String fullName;
+        }
+      </script>
+      <p>Comptes de démo créés au démarrage si la table est vide : <code>admin / admin123</code> (ADMIN) et <code>user / 1234</code> (USER), mots de passe hachés avec <code>BCryptPasswordEncoder</code>.</p>
+    </li>
+    <li>
+      <h3>auth-service : encodeur et décodeur JWT</h3>
+      <script type="text/x-code" data-lang="java" data-file="auth-service/.../security/SecurityConfig.java (extrait)">
+        public SecurityConfig(@Value("${jwt.secret}") String secret) {
+            this.key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        }
+
+        @Bean
+        SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+            return http
+                    .csrf(AbstractHttpConfigurer::disable)
+                    .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                    .authorizeHttpRequests(auth -> auth
+                            .requestMatchers(HttpMethod.POST, "/auth/login").permitAll()
+                            .requestMatchers("/actuator/**").permitAll()
+                            .requestMatchers("/auth/users/**").hasRole("ADMIN")
+                            .anyRequest().authenticated())
+                    .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+                    .build();
+        }
+
+        @Bean
+        JwtEncoder jwtEncoder() {
+            return new NimbusJwtEncoder(new ImmutableSecret<>(key));
+        }
+
+        @Bean
+        JwtDecoder jwtDecoder() {
+            return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+        }
+      </script>
+      <ul>
+        <li><code>csrf.disable()</code> : la protection CSRF vise les cookies de session ; avec un token dans un en-tête, elle est inutile.</li>
+        <li><code>STATELESS</code> : Spring ne crée pas de session HTTP.</li>
+        <li><code>oauth2ResourceServer().jwt()</code> : un filtre lit l'en-tête <code>Authorization</code>, vérifie la signature et l'expiration.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>auth-service : l'endpoint de connexion</h3>
+      <script type="text/x-code" data-lang="java" data-file="auth-service/.../controllers/AuthController.java (extrait)">
+        @PostMapping("/login")
+        public LoginResponse login(@Valid @RequestBody LoginRequest request) {
+            AppUser user = userRepository.findByUsername(request.username().trim())
+                    .filter(u -> passwordEncoder.matches(request.password(), u.getPassword()))
+                    // Même message que l'utilisateur existe ou non : on ne révèle pas les identifiants valides
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Identifiant ou mot de passe incorrect"));
+
+            Instant now = Instant.now();
+            Instant expiresAt = now.plus(expirationHours, ChronoUnit.HOURS);
+            JwtClaimsSet claims = JwtClaimsSet.builder()
+                    .issuer("auth-service")
+                    .subject(user.getUsername())
+                    .issuedAt(now)
+                    .expiresAt(expiresAt)
+                    .claim("roles", List.of(user.getRole().name()))
+                    .claim("name", user.getFullName() != null ? user.getFullName() : user.getUsername())
+                    .build();
+
+            String token = jwtEncoder.encode(JwtEncoderParameters.from(
+                    JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+            return new LoginResponse(token, "Bearer", expiresAt.getEpochSecond() - now.getEpochSecond(), UserInfo.of(user));
+        }
+      </script>
+    </li>
+    <li>
+      <h3>Les autres services : vérifier et appliquer les rôles</h3>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../security/SecurityConfig.java">
+        @Configuration
+        public class SecurityConfig {
+
+            @Value("${jwt.secret}")
+            private String secret;
+
+            @Bean
+            SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+                return http
+                        .csrf(AbstractHttpConfigurer::disable)
+                        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                        .authorizeHttpRequests(auth -> auth
+                                // Santé, documentation : publics
+                                .requestMatchers("/actuator/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
+                                // Lecture : tout utilisateur connecté
+                                .requestMatchers(HttpMethod.GET, "/**").authenticated()
+                                // Écriture (commandes) : administrateur
+                                .anyRequest().hasRole("ADMIN"))
+                        .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+                        .build();
+            }
+
+            @Bean
+            JwtDecoder jwtDecoder() {
+                SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+                return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+            }
+
+            /** Le claim "roles": ["ADMIN"] devient l'autorité ROLE_ADMIN. */
+            private JwtAuthenticationConverter jwtAuthenticationConverter() {
+                JwtGrantedAuthoritiesConverter roles = new JwtGrantedAuthoritiesConverter();
+                roles.setAuthoritiesClaimName("roles");
+                roles.setAuthorityPrefix("ROLE_");
+                JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+                converter.setJwtGrantedAuthoritiesConverter(roles);
+                return converter;
+            }
+        }
+      </script>
+      <p>Par défaut, Spring cherche les autorités dans le claim <code>scope</code> avec le préfixe <code>SCOPE_</code>. Le convertisseur les lit dans <code>roles</code> avec le préfixe <code>ROLE_</code>, ce qui permet d'écrire <code>hasRole("ADMIN")</code>. Le secret vient du Config Service (<code>jwt.secret</code> dans <code>config-repo/application.properties</code>) : il est donc identique partout.</p>
+    </li>
+  </ol>
+
+  <div class="callout danger">
+    <i class="bi bi-shield-exclamation"></i>
+    <div><strong>Secret JWT en production</strong><p>Le secret par défaut sert uniquement au développement. En production, définissez <code>JWT_SECRET</code> (32 caractères minimum, aléatoire) dans le fichier <code>.env</code>, jamais commité. Pour aller plus loin : Keycloak (OAuth2/OIDC) et des clés RSA, où les services n'ont plus besoin de connaître de secret.</p></div>
+  </div>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    # Connexion
+    curl -X POST http://localhost:9999/AUTH-SERVICE/auth/login \
+      -H "Content-Type: application/json" -d '{"username":"user","password":"1234"}'
+    # {"accessToken":"eyJhbGciOiJIUzI1NiJ9...","tokenType":"Bearer","expiresIn":28800,
+    #  "user":{"id":2,"username":"user","role":"USER","fullName":"Agent commercial"}}
+
+    # Sans token -> 401
+    curl -i http://localhost:9999/CUSTOMER-SERVICE/queries/customers
+
+    # Token USER sur une écriture réservée à l'admin -> 403
+    curl -i -X POST http://localhost:9999/CUSTOMER-SERVICE/commands/customers \
+      -H "Authorization: Bearer $USER_TOKEN" -H "Content-Type: application/json" -d '{}'
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

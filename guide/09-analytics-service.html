@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Analytics (Kafka Streams) · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 9 · Real time Data Analytics avec Kafka Streams</h1>
+  <p class="lead">Question 8 de l'énoncé : calculer en temps réel le <strong>nombre</strong> et le <strong>total</strong> des commandes sur une fenêtre temporelle de <strong>5 secondes</strong>, et pousser le résultat au navigateur.</p>
+
+  <h2>Notions clés</h2>
+  <table>
+    <thead><tr><th>Notion</th><th>Définition</th><th>Dans le projet</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Kafka Streams</strong></td><td>Bibliothèque Java (pas un serveur) qui lit des topics, transforme les messages et écrit le résultat dans d'autres topics.</td><td>Embarquée dans analytics-service</td></tr>
+      <tr><td><strong>KStream</strong></td><td>Flux infini de messages, chacun traité à son arrivée.</td><td>topic <code>orders</code></td></tr>
+      <tr><td><strong>Fenêtre « tumbling »</strong></td><td>Découpage du temps en intervalles fixes, sans recouvrement : [00:00, 00:05[, [00:05, 00:10[…</td><td><code>TimeWindows.ofSizeWithNoGrace(5 s)</code></td></tr>
+      <tr><td><strong>Agrégation</strong></td><td>Combine les messages d'un groupe et d'une fenêtre en une valeur.</td><td><code>OrderStats{count, total}</code></td></tr>
+      <tr><td><strong>State store</strong></td><td>Base clé/valeur locale (RocksDB) où Kafka Streams conserve le résultat des agrégations, sauvegardée dans un topic interne.</td><td><code>order-stats-store</code></td></tr>
+      <tr><td><strong>Interactive Queries</strong></td><td>Lire un state store depuis le code de l'application (ici une API REST).</td><td><code>AnalyticsController</code></td></tr>
+      <tr><td><strong>Server-Sent Events</strong></td><td>Réponse HTTP qui ne se termine pas : le serveur y écrit un message <code>data: ...</code> quand il veut.</td><td><code>GET /analytics/stream</code>, un message par seconde</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Dépendances et configuration</h3>
+      <script type="text/x-code" data-lang="xml" data-file="analytics-service/pom.xml (extrait)">
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-streams</artifactId>
+        </dependency>
+        <!-- Flux : flux temps réel Server-Sent Events (/analytics/stream) -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+        </dependency>
+      </script>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/analytics-service.properties">
+        # ---- Kafka Streams ----
+        spring.kafka.bootstrap-servers=${KAFKA_BROKERS:localhost:9092}
+        spring.kafka.streams.application-id=orders-analytics
+        # Publier les résultats chaque seconde (défaut : 30 s) et sans cache, pour du "temps réel"
+        spring.kafka.streams.properties.commit.interval.ms=1000
+        spring.kafka.streams.properties.statestore.cache.max.bytes=0
+        app.kafka.orders-topic=orders
+        app.kafka.stats-topic=orders-stats
+        # Taille de la fenêtre temporelle (secondes)
+        app.analytics.window-seconds=5
+
+        # Producteur (bouton "Simuler un flux" : messages de test envoyés dans le topic orders)
+        spring.kafka.producer.key-serializer=org.apache.kafka.common.serialization.StringSerializer
+        spring.kafka.producer.value-serializer=org.springframework.kafka.support.serializer.JsonSerializer
+        spring.kafka.producer.properties.spring.json.add.type.headers=false
+      </script>
+      <ul>
+        <li><code>application-id</code> : identifie l'application Kafka Streams (groupe de consommateurs, préfixe des topics internes).</li>
+        <li>Sans <code>commit.interval.ms=1000</code> et le cache à 0, Kafka Streams regroupe les mises à jour et ne les rend visibles que toutes les 30 s : pas très « temps réel ».</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Les modèles</h3>
+      <script type="text/x-code" data-lang="java" data-file="analytics-service/.../model/OrderStats.java">
+        /**
+         * Agrégat calculé par Kafka Streams pour UNE fenêtre temporelle :
+         * nombre de commandes et montant total.
+         */
+        public record OrderStats(long count, double total) {
+
+            public static OrderStats empty() {
+                return new OrderStats(0, 0);
+            }
+
+            /** Ajoute une commande à la fenêtre (objet immuable : on renvoie une nouvelle instance). */
+            public OrderStats add(double orderTotal) {
+                return new OrderStats(count + 1, Math.round((total + orderTotal) * 100.0) / 100.0);
+            }
+        }
+      </script>
+      <p><code>OrderMessage</code> est une copie locale du contrat JSON publié par order-service (avec <code>@JsonIgnoreProperties(ignoreUnknown = true)</code> pour tolérer de futurs champs) ; <code>WindowStats(start, end, count, total)</code> est le résultat envoyé au front.</p>
+    </li>
+    <li>
+      <h3>La topologie Kafka Streams</h3>
+      <script type="text/x-code" data-lang="java" data-file="analytics-service/.../streams/OrdersStreamTopology.java (extrait)">
+        @Configuration
+        @EnableKafkaStreams
+        @Slf4j
+        public class OrdersStreamTopology {
+
+            /** Nom du state store interrogé par AnalyticsController (Interactive Queries). */
+            public static final String STATS_STORE = "order-stats-store";
+            /** Toutes les commandes sont regroupées sous la même clé : statistiques globales. */
+            public static final String ALL = "ALL";
+
+            @Bean
+            KStream<String, OrderMessage> ordersStream(StreamsBuilder builder) {
+                // Sérialisation JSON sans en-tête de type (le producteur n'en envoie pas)
+                JsonSerde<OrderMessage> orderSerde = new JsonSerde<>(OrderMessage.class).ignoreTypeHeaders().noTypeInfo();
+                JsonSerde<OrderStats> statsSerde = new JsonSerde<>(OrderStats.class).ignoreTypeHeaders().noTypeInfo();
+                JsonSerde<WindowStats> windowSerde = new JsonSerde<>(WindowStats.class).ignoreTypeHeaders().noTypeInfo();
+
+                KStream<String, OrderMessage> orders = builder.stream(ordersTopic, Consumed.with(Serdes.String(), orderSerde));
+
+                orders
+                        .filter((key, order) -> order != null && order.total() >= 0)
+                        // 1) une seule clé -> un seul groupe : toutes les commandes
+                        .groupBy((key, order) -> ALL, Grouped.with(Serdes.String(), orderSerde))
+                        // 2) fenêtres "tumbling" de 5 secondes (sans délai de grâce)
+                        .windowedBy(TimeWindows.ofSizeWithNoGrace(Duration.ofSeconds(windowSeconds)))
+                        // 3) nombre et total des commandes de chaque fenêtre
+                        .aggregate(OrderStats::empty,
+                                (key, order, stats) -> stats.add(order.total()),
+                                Materialized.<String, OrderStats, WindowStore<Bytes, byte[]>>as(STATS_STORE)
+                                        .withKeySerde(Serdes.String())
+                                        .withValueSerde(statsSerde))
+                        // 4) chaque mise à jour est aussi publiée dans le topic orders-stats
+                        .toStream()
+                        .map((windowedKey, stats) -> KeyValue.pair(
+                                windowedKey.key() + "@" + windowedKey.window().start(),
+                                new WindowStats(windowedKey.window().start(), windowedKey.window().end(),
+                                        stats.count(), stats.total())))
+                        .peek((key, stats) -> log.info("Fenêtre {} : {} commande(s), total {} DH", key, stats.count(), stats.total()))
+                        .to(statsTopic, Produced.with(Serdes.String(), windowSerde));
+
+                return orders;
+            }
+        }
+      </script>
+      <ol class="flow">
+        <li><span><code>stream(orders)</code> : chaque message JSON du topic devient un <code>OrderMessage</code> (Serde = sérialiseur + désérialiseur).</span></li>
+        <li><span><code>groupBy(ALL)</code> : on veut des statistiques <em>globales</em>, donc une clé unique. (Avec <code>customerId</code> comme clé, on aurait des statistiques par client.)</span></li>
+        <li><span><code>windowedBy</code> : le temps de chaque message (horodatage Kafka) le range dans sa fenêtre de 5 s.</span></li>
+        <li><span><code>aggregate</code> : part de <code>{0, 0}</code> et ajoute chaque commande. Le résultat est matérialisé dans le state store <code>order-stats-store</code>.</span></li>
+        <li><span><code>toStream().to(orders-stats)</code> : chaque mise à jour est aussi publiée dans un topic, pour d'autres consommateurs éventuels.</span></li>
+      </ol>
+      <div class="callout warning">
+        <i class="bi bi-exclamation-triangle"></i>
+        <div><strong>Dans Docker : installer libstdc++</strong><p>Le state store utilise RocksDB (code natif C++). Sur une image Alpine, ajoutez <code>apk add libstdc++</code>, sinon le thread Kafka Streams meurt au premier message et les fenêtres restent vides (voir <a href="13-docker.html">étape 13</a>).</p></div>
+      </div>
+      <p>La même classe déclare les topics (<code>NewTopic</code>) pour qu'ils existent avant le démarrage du flux, et un gestionnaire qui remplace un thread Kafka Streams en erreur au lieu d'arrêter l'application.</p>
+    </li>
+    <li>
+      <h3>Lire le state store et diffuser en SSE</h3>
+      <script type="text/x-code" data-lang="java" data-file="analytics-service/.../web/AnalyticsController.java (extrait)">
+        /**
+         * Flux temps réel (Server-Sent Events) : chaque seconde, la fenêtre courante
+         * et les 12 dernières fenêtres.
+         */
+        @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+        public Flux<Map<String, Object>> stream() {
+            return Flux.interval(Duration.ZERO, Duration.ofSeconds(1)).map(tick -> {
+                List<WindowStats> windows = lastWindows(12);
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("windowSeconds", windowMs / 1000);
+                payload.put("current", windows.get(windows.size() - 1));
+                payload.put("windows", windows);
+                payload.put("streamsState", state());
+                return payload;
+            });
+        }
+
+        /** Lit le state store et aligne le résultat sur les fenêtres de 5 s (les plus anciennes d'abord). */
+        private List<WindowStats> lastWindows(int count) {
+            long now = System.currentTimeMillis();
+            long currentStart = now - (now % windowMs);
+            long firstStart = currentStart - (count - 1) * windowMs;
+
+            Map<Long, OrderStats> found = new HashMap<>();
+            KafkaStreams streams = streamsFactory.getKafkaStreams();
+            if (streams != null && streams.state() == KafkaStreams.State.RUNNING) {
+                try {
+                    ReadOnlyWindowStore<String, OrderStats> store = streams.store(
+                            StoreQueryParameters.fromNameAndType(STATS_STORE, QueryableStoreTypes.windowStore()));
+                    try (WindowStoreIterator<OrderStats> it = store.fetch(ALL, Instant.ofEpochMilli(firstStart), Instant.ofEpochMilli(now))) {
+                        while (it.hasNext()) {
+                            KeyValue<Long, OrderStats> kv = it.next(); // clé = début de la fenêtre
+                            found.put(kv.key, kv.value);
+                        }
+                    }
+                } catch (Exception e) {
+                    // store pas encore prêt (rééquilibrage) : on renvoie des fenêtres vides
+                }
+            }
+
+            List<WindowStats> result = new ArrayList<>(count);
+            for (long start = firstStart; start <= currentStart; start += windowMs) {
+                OrderStats s = found.getOrDefault(start, OrderStats.empty());
+                result.add(new WindowStats(start, start + windowMs, s.count(), s.total()));
+            }
+            return result;
+        }
+      </script>
+      <ul>
+        <li>Les fenêtres de Kafka Streams sont alignées sur l'epoch : une fenêtre de 5 s commence à un multiple de 5000 ms. <code>now - (now % windowMs)</code> donne le début de la fenêtre courante.</li>
+        <li>Le store ne contient que les fenêtres qui ont reçu au moins une commande : on complète avec des zéros pour que le graphique ait toujours 12 barres.</li>
+        <li><code>Flux.interval</code> + <code>text/event-stream</code> : Spring MVC écrit un message <code>data:{...}</code> chaque seconde sur la même connexion.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Un générateur de commandes de test</h3>
+      <p>Pour voir les fenêtres se remplir sans saisir 30 commandes à la main, l'administrateur peut publier des messages fictifs directement dans le topic (bouton « Simuler un flux » du tableau de bord) :</p>
+      <script type="text/x-code" data-lang="java" data-file="analytics-service/.../web/AnalyticsController.java (extrait)">
+        @PostMapping("/simulate")
+        public Map<String, Object> simulate(@RequestParam(defaultValue = "30") int count) {
+            int n = Math.min(Math.max(count, 1), 500);
+            Thread.ofVirtual().start(() -> {
+                for (int i = 0; i < n; i++) {
+                    double total = Math.round(ThreadLocalRandom.current().nextDouble(100, 20000) * 100.0) / 100.0;
+                    String id = "SIM-" + UUID.randomUUID();
+                    kafkaTemplate.send(ordersTopic, id, new OrderMessage(id, "SIM", "Simulation", total,
+                            ThreadLocalRandom.current().nextInt(1, 6), Instant.now().toString()));
+                    try {
+                        Thread.sleep(10_000L / n);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            });
+            return Map.of("published", n, "topic", ordersTopic);
+        }
+      </script>
+      <p>Ces messages (identifiants <code>SIM-…</code>) ne passent que par Kafka : ils n'existent ni dans Axon ni dans la base des commandes. Un <strong>thread virtuel</strong> Java 21 étale l'envoi sur ~10 s sans bloquer la requête HTTP.</p>
+    </li>
+    <li>
+      <h3>Sécurité et SSE</h3>
+      <script type="text/x-code" data-lang="java" data-file="analytics-service/.../security/SecurityConfig.java (extrait)">
+        .authorizeHttpRequests(auth -> auth
+                // Le flux SSE est servi en mode asynchrone : la requête initiale est déjà authentifiée
+                .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
+                .requestMatchers("/actuator/**").permitAll()
+                .requestMatchers(HttpMethod.POST, "/analytics/simulate").hasRole("ADMIN")
+                .anyRequest().authenticated())
+      </script>
+      <div class="callout warning">
+        <i class="bi bi-exclamation-triangle"></i>
+        <div><strong>Piège : <code>AccessDeniedException</code> sur un flux SSE</strong><p>Un <code>Flux</code> est servi en plusieurs « dispatches » : la requête initiale (authentifiée par le JWT), puis des dispatches <code>ASYNC</code> sans contexte de sécurité. Sans la ligne <code>dispatcherTypeMatchers(ASYNC, ERROR).permitAll()</code>, Spring Security les refuse et le flux se coupe avec une erreur « response already committed ».</p></div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    # Flux SSE (curl -N : pas de mise en tampon) -> un message par seconde
+    curl -N -H "Authorization: Bearer $TOKEN" http://localhost:9999/ANALYTICS-SERVICE/analytics/stream
+    # data:{"windowSeconds":5,"current":{"start":1795000000000,"end":1795000005000,"count":0,"total":0.0},...}
+
+    # Dans un autre terminal (token admin) : 30 commandes de test sur 10 s
+    curl -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:9999/ANALYTICS-SERVICE/analytics/simulate?count=30"
+
+    # Les résultats publiés dans le topic orders-stats
+    docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+      --bootstrap-server kafka:29092 --topic orders-stats --property print.key=true
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Technologies · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Technologies et dépendances</h1>
+  <p class="lead">Les versions utilisées, pourquoi elles ont été choisies, et le rôle de chaque dépendance Maven et npm.</p>
+
+  <h2>Versions</h2>
+  <table>
+    <thead><tr><th>Brique</th><th>Version</th><th>Remarque</th></tr></thead>
+    <tbody>
+      <tr><td>Java</td><td><span class="badge">21</span></td><td>LTS ; records, pattern matching, threads virtuels.</td></tr>
+      <tr><td>Spring Boot</td><td><span class="badge">3.5.16</span></td><td>Voir l'encadré ci-dessous.</td></tr>
+      <tr><td>Spring Cloud</td><td><span class="badge">2025.0.3</span></td><td>Train compatible Spring Boot 3.5 (Eureka, Config, Gateway, OpenFeign).</td></tr>
+      <tr><td>Axon Framework</td><td><span class="badge">4.13.2</span></td><td><code>axon-spring-boot-starter</code>.</td></tr>
+      <tr><td>Axon Server</td><td><span class="badge">2025.2.14</span></td><td>Image Docker <code>axoniq/axonserver</code>, mode standalone.</td></tr>
+      <tr><td>Apache Kafka</td><td><span class="badge">4.2.2</span></td><td>Image <code>apache/kafka</code>, mode KRaft (sans Zookeeper).</td></tr>
+      <tr><td>MySQL</td><td><span class="badge">8.4</span></td><td>Bases de lecture et comptes.</td></tr>
+      <tr><td>Angular</td><td><span class="badge">22</span></td><td>Composants standalone, signals, nouveau control flow (<code>@if</code>, <code>@for</code>).</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warning">
+    <i class="bi bi-exclamation-triangle"></i>
+    <div><strong>Pourquoi Spring Boot 3.5 et pas 4 comme l'exemplaire ?</strong><p>L'exemplaire <code>ebank-ms-app</code> utilise Spring Boot 4.1. Mais Axon Framework 4.x (imposé par l'énoncé) s'appuie sur les classes d'auto-configuration de Spring Boot 2/3, qui ont été déplacées ou supprimées dans Spring Boot 4. On reste donc sur la dernière version 3.5, avec le train Spring Cloud correspondant (2025.0). Le reste de l'architecture (Eureka, gateway dynamique, JWT, Docker) est identique à l'exemplaire.</p></div>
+  </div>
+  <p>Conséquence pratique : quelques noms de starters diffèrent de l'exemplaire, par exemple <code>spring-boot-starter-web</code> au lieu de <code>spring-boot-starter-webmvc</code>, et <code>spring-boot-starter-oauth2-resource-server</code> au lieu de <code>spring-boot-starter-security-oauth2-resource-server</code>.</p>
+
+  <h2>Le pom.xml commun</h2>
+  <p>Tous les services partagent la même base : le parent Spring Boot, Java 21 et l'import du BOM Spring Cloud (qui fixe les versions de toutes les dépendances Spring Cloud).</p>
+  <script type="text/x-code" data-lang="xml" data-file="order-service/pom.xml (extrait)">
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <!-- Spring Boot 3.5 : Axon Framework 4.x n'est pas compatible avec Spring Boot 4 -->
+        <version>3.5.16</version>
+        <relativePath/>
+    </parent>
+    <groupId>ma.enset.ecom</groupId>
+    <artifactId>order-service</artifactId>
+
+    <properties>
+        <java.version>21</java.version>
+        <spring-cloud.version>2025.0.3</spring-cloud.version>
+        <axon.version>4.13.2</axon.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+  </script>
+
+  <h2>Dépendances par service</h2>
+  <table>
+    <thead><tr><th>Dépendance</th><th>Rôle</th><th>Utilisée par</th></tr></thead>
+    <tbody>
+      <tr><td><code>spring-boot-starter-web</code></td><td>API REST (Spring MVC + Tomcat)</td><td>auth, customer, inventory, order, analytics</td></tr>
+      <tr><td><code>spring-boot-starter-data-jpa</code></td><td>Persistance JPA / Hibernate des modèles de lecture</td><td>auth, customer, inventory, order</td></tr>
+      <tr><td><code>spring-boot-starter-validation</code></td><td>Validation des DTO (<code>@NotBlank</code>, <code>@Email</code>, <code>@Positive</code>…)</td><td>auth, customer, inventory, order</td></tr>
+      <tr><td><code>axon-spring-boot-starter</code></td><td>Axon : agrégats, CommandGateway, QueryGateway, event handlers, connexion à Axon Server, token store JPA</td><td>customer, inventory, order</td></tr>
+      <tr><td><code>spring-kafka</code></td><td>KafkaTemplate (producteur), KafkaAdmin (création des topics), intégration Kafka Streams</td><td>order, analytics</td></tr>
+      <tr><td><code>kafka-streams</code></td><td>Bibliothèque de traitement de flux (fenêtres, agrégations, state stores)</td><td>analytics</td></tr>
+      <tr><td><code>reactor-core</code></td><td><code>Flux</code> pour le flux Server-Sent Events</td><td>analytics</td></tr>
+      <tr><td><code>spring-cloud-starter-openfeign</code></td><td>Clients REST déclaratifs vers customer et inventory</td><td>order</td></tr>
+      <tr><td><code>spring-boot-starter-oauth2-resource-server</code></td><td>Signature (auth) et vérification (tous) des JWT</td><td>auth, customer, inventory, order, analytics</td></tr>
+      <tr><td><code>spring-cloud-starter-netflix-eureka-client</code></td><td>Enregistrement dans Eureka</td><td>tous sauf discovery</td></tr>
+      <tr><td><code>spring-cloud-starter-netflix-eureka-server</code></td><td>Serveur Eureka</td><td>discovery</td></tr>
+      <tr><td><code>spring-cloud-config-server</code></td><td>Serveur de configuration</td><td>config</td></tr>
+      <tr><td><code>spring-cloud-starter-config</code></td><td>Client du serveur de configuration</td><td>gateway, auth, customer, inventory, order, analytics</td></tr>
+      <tr><td><code>spring-cloud-starter-gateway-server-webflux</code></td><td>API Gateway réactive</td><td>gateway</td></tr>
+      <tr><td><code>spring-boot-starter-actuator</code></td><td><code>/actuator/health</code> (healthchecks Docker), <code>/actuator/refresh</code></td><td>tous</td></tr>
+      <tr><td><code>springdoc-openapi-starter-webmvc-ui</code></td><td>Swagger UI</td><td>customer, inventory, order</td></tr>
+      <tr><td><code>mysql-connector-j</code> / <code>h2</code></td><td>Driver MySQL (Docker) / base en mémoire (local)</td><td>auth, customer, inventory, order</td></tr>
+      <tr><td><code>lombok</code></td><td>Génère getters, setters, constructeurs, builders, logger</td><td>tous les services métier</td></tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <i class="bi bi-info-circle"></i>
+    <div><strong>Créer les projets</strong><p>Avec <a href="https://start.spring.io">start.spring.io</a> : Maven, Java 21, Spring Boot 3.5.x, groupe <code>ma.enset.ecom</code>, puis cochez les dépendances du tableau. Axon n'est pas proposé par Initializr : ajoutez <code>org.axonframework:axon-spring-boot-starter:4.13.2</code> à la main dans le <code>pom.xml</code>.</p></div>
+  </div>
+
+  <h2>Front-end</h2>
+  <table>
+    <thead><tr><th>Paquet npm</th><th>Rôle</th></tr></thead>
+    <tbody>
+      <tr><td><code>@angular/core</code>, <code>common</code>, <code>router</code>, <code>forms</code></td><td>Framework, HttpClient, routage avec chargement à la demande, formulaires <code>ngModel</code></td></tr>
+      <tr><td><code>bootstrap-icons</code></td><td>Icônes (<code>bi-receipt</code>, <code>bi-box-seam</code>…)</td></tr>
+      <tr><td><code>rxjs</code></td><td>Observables (requêtes HTTP, flux SSE, minuteries, reconnexion)</td></tr>
+      <tr><td><code>@angular/build</code>, <code>@angular/cli</code></td><td>Compilation (esbuild) et serveur de développement</td></tr>
+    </tbody>
+  </table>
+  <p>Le design system (palette violet / blanc, cartes, tableaux, fenêtres modales) est repris du fichier <code>styles.css</code> de l'exemplaire : aucune bibliothèque de composants n'est nécessaire.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

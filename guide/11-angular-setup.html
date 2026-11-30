@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Angular : socle · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 11 · Angular : le socle</h1>
+  <p class="lead">Question 9 de l'énoncé. On pose les fondations du front : projet Angular 22, configuration, routes, authentification (service, intercepteur, guards) et un service HTTP par micro-service.</p>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Créer le projet</h3>
+      <script type="text/x-code" data-lang="bash">
+        npx @angular/cli@22 new angular-front --style=css --ssr=false
+        cd angular-front
+        npm install bootstrap-icons
+      </script>
+      <p>Le projet reprend la configuration et le design system de l'exemplaire : <code>angular.json</code>, <code>tsconfig*.json</code>, <code>src/styles.css</code> (palette violet / blanc, cartes, tableaux, modales, pastilles), <code>app.css</code> (barre latérale) et <code>login.css</code>. Quelques classes ont été ajoutées en fin de <code>styles.css</code> : pastilles rouge/gris/bleu, frise d'événements (<code>.timeline</code>), barre d'outils.</p>
+      <pre class="tree"><b>src/app/</b>
+├── app.ts · app.html · app.css     <em># coque : barre latérale + router-outlet</em>
+├── app.config.ts · app.routes.ts
+├── <b>model/</b>models.ts              <em># interfaces TypeScript des API</em>
+├── <b>services/</b>                    <em># auth, intercepteur, guards, 1 service par micro-service</em>
+├── <b>shared/</b>ui.ts · events-timeline.ts
+├── <b>login/</b> · <b>dashboard/</b> · <b>orders/</b> · <b>order-details/</b> · <b>products/</b> · <b>customers/</b></pre>
+    </li>
+    <li>
+      <h3>Configuration de l'application</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/app.config.ts">
+        // Dates et montants au format français (ex. 12 500,00 · 30 novembre 2026)
+        registerLocaleData(localeFr);
+
+        export const appConfig: ApplicationConfig = {
+          providers: [
+            provideBrowserGlobalErrorListeners(),
+            provideRouter(routes, withComponentInputBinding()),
+            provideHttpClient(withFetch(), withInterceptors([authInterceptor])),
+            { provide: LOCALE_ID, useValue: 'fr' },
+          ],
+        };
+      </script>
+      <ul>
+        <li><code>withComponentInputBinding()</code> : le paramètre de route <code>:id</code> arrive directement dans un <code>input()</code> du composant (utilisé par la page détail d'une commande).</li>
+        <li><code>withInterceptors([authInterceptor])</code> : ajoute le token à toutes les requêtes HTTP.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Les URL des services</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/api.config.ts">
+        // - En développement (ng serve) : appel direct à la gateway sur le port 9999.
+        // - En production (image Docker) : URL relative "/api", que nginx relaie vers la gateway.
+        export const GATEWAY_URL = isDevMode() ? 'http://localhost:9999' : '/api';
+
+        // La gateway crée une route par service enregistré dans Eureka : /<NOM-DU-SERVICE>/**
+        export const AUTH_SERVICE_URL = `${GATEWAY_URL}/AUTH-SERVICE`;
+        export const CUSTOMER_SERVICE_URL = `${GATEWAY_URL}/CUSTOMER-SERVICE`;
+        export const INVENTORY_SERVICE_URL = `${GATEWAY_URL}/INVENTORY-SERVICE`;
+        export const ORDER_SERVICE_URL = `${GATEWAY_URL}/ORDER-SERVICE`;
+        export const ANALYTICS_SERVICE_URL = `${GATEWAY_URL}/ANALYTICS-SERVICE`;
+      </script>
+    </li>
+    <li>
+      <h3>Les routes, chargées à la demande</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/app.routes.ts (extrait)">
+        export const routes: Routes = [
+          {
+            path: 'login',
+            loadComponent: () => import('./login/login').then((m) => m.Login),
+            canActivate: [guestGuard],
+            title: 'Connexion · E-Commerce',
+          },
+          {
+            path: 'dashboard',
+            loadComponent: () => import('./dashboard/dashboard').then((m) => m.Dashboard),
+            canActivate: [authGuard],
+            title: 'Temps réel · E-Commerce',
+          },
+          {
+            path: 'orders/:id',
+            loadComponent: () => import('./order-details/order-details').then((m) => m.OrderDetails),
+            canActivate: [authGuard],
+            title: 'Commande · E-Commerce',
+          },
+          // ... orders, products, customers
+          { path: '', pathMatch: 'full', canActivate: [homeRedirect], children: [] },
+          { path: '**', redirectTo: '' },
+        ];
+      </script>
+      <p><code>loadComponent</code> : chaque page est un fichier JavaScript séparé, téléchargé seulement quand on y va (le build affiche un « lazy chunk » par page).</p>
+    </li>
+    <li>
+      <h3>Le service d'authentification (signals)</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/auth.service.ts (extrait)">
+        @Injectable({ providedIn: 'root' })
+        export class AuthService {
+          private http = inject(HttpClient);
+          private router = inject(Router);
+
+          private readonly _token = signal<string | null>(storageGet(TOKEN_KEY));
+          private readonly _user = signal<AuthUser | null>(parseJson(storageGet(USER_KEY)));
+
+          readonly token = this._token.asReadonly();
+          readonly user = this._user.asReadonly();
+          readonly isLoggedIn = computed(() => !!this._token() && !!this._user());
+          readonly isAdmin = computed(() => this._user()?.role === 'ADMIN');
+          readonly displayName = computed(() => this._user()?.fullName || this._user()?.username || '');
+
+          login(username: string, password: string): Observable<AuthUser> {
+            return this.http.post<LoginResponse>(`${AUTH_SERVICE_URL}/auth/login`, { username, password }).pipe(
+              tap((res) => {
+                storageSet(TOKEN_KEY, res.accessToken);
+                storageSet(USER_KEY, JSON.stringify(res.user));
+                this._token.set(res.accessToken);
+                this._user.set(res.user);
+              }),
+              map((res) => res.user),
+            );
+          }
+
+          /** JWT sans état : se déconnecter = oublier le token côté navigateur. */
+          logout(expired = false) {
+            this.clear();
+            this.router.navigate(['/login'], { queryParams: expired ? { expired: 1 } : {} });
+          }
+        }
+      </script>
+      <p>Un <strong>signal</strong> est une valeur réactive : quand <code>_user</code> change, tout ce qui en dépend (<code>isAdmin</code>, la barre latérale, les boutons réservés à l'admin) se met à jour automatiquement.</p>
+    </li>
+    <li>
+      <h3>L'intercepteur et les guards</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/auth.interceptor.ts">
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const auth = inject(AuthService);
+          const token = auth.token();
+          const isLogin = req.url.endsWith('/auth/login');
+
+          const request = token && !isLogin ? req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }) : req;
+
+          return next(request).pipe(
+            catchError((err: unknown) => {
+              if (err instanceof HttpErrorResponse && err.status === 401 && !isLogin && token) {
+                auth.logout(true);
+              }
+              return throwError(() => err);
+            }),
+          );
+        };
+      </script>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/auth.guards.ts (extrait)">
+        /** Utilisateur connecté (n'importe quel rôle). */
+        export const authGuard: CanActivateFn = (_route, state) => {
+          const auth = inject(AuthService);
+          const router = inject(Router);
+          return auth.isLoggedIn() ? true : router.createUrlTree(['/login'], { queryParams: { redirect: state.url } });
+        };
+      </script>
+      <div class="callout">
+        <i class="bi bi-info-circle"></i>
+        <div><strong>Le front masque, le back-end interdit</strong><p>Le front cache les boutons d'administration à un USER (<code>@if (auth.isAdmin())</code>), mais la vraie protection est côté services (<code>hasRole("ADMIN")</code>). Un utilisateur qui forgerait la requête à la main recevrait un 403.</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Un service HTTP par micro-service, à l'image de CQRS</h3>
+      <script type="text/x-code" data-lang="typescript" data-file="angular-front/src/app/services/order.service.ts">
+        @Injectable({ providedIn: 'root' })
+        export class OrderService {
+          private http = inject(HttpClient);
+          private readonly url = ORDER_SERVICE_URL;
+
+          getOrders(): Observable<Order[]> {
+            return this.http.get<Order[]>(`${this.url}/queries/orders`);
+          }
+
+          getOrder(id: string): Observable<Order> {
+            return this.http.get<Order>(`${this.url}/queries/orders/${id}`);
+          }
+
+          /** Renvoie l'identifiant de la commande créée. */
+          createOrder(request: CreateOrderRequest): Observable<string> {
+            return this.http.post(`${this.url}/commands/orders`, request, { responseType: 'text' });
+          }
+
+          changeStatus(id: string, status: OrderStatus): Observable<unknown> {
+            return this.http.put(`${this.url}/commands/orders/${id}/status`, { status });
+          }
+
+          getEvents(id: string): Observable<StoredEvent[]> {
+            return this.http.get<StoredEvent[]>(`${this.url}/commands/orders/${id}/events`);
+          }
+        }
+      </script>
+      <p><code>responseType: 'text'</code> : les endpoints de création renvoient l'identifiant sous forme de texte brut, pas de JSON.</p>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    cd angular-front
+    npm install
+    npm start          # http://localhost:4200 (la gateway doit tourner sur :9999)
+    npx ng build       # build de production dans dist/angular-front/browser
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CQRS & Event Sourcing · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 5 · CQRS et Event Sourcing avec Axon</h1>
+  <p class="lead">Les notions indispensables avant d'écrire les trois services métier : ce que sont CQRS et l'Event Sourcing, et les six briques Axon qu'on retrouvera dans chaque service.</p>
+
+  <h2>Les deux patterns</h2>
+  <h3>CQRS : séparer l'écriture et la lecture</h3>
+  <p><strong>CQRS</strong> (<em>Command Query Responsibility Segregation</em>) sépare le modèle qui <strong>modifie</strong> les données (partie Command) du modèle qui les <strong>lit</strong> (partie Query). Chaque partie est optimisée pour son usage : l'écriture se concentre sur les règles métier, la lecture sur des tables prêtes à afficher. Dans le projet, cela donne deux API distinctes : <code>/commands/**</code> et <code>/queries/**</code>.</p>
+
+  <h3>Event Sourcing : stocker les faits, pas l'état</h3>
+  <p>Une base classique stocke l'état actuel (« stock = 18 ») et écrase l'ancien. L'<strong>Event Sourcing</strong> stocke la suite des événements qui ont mené à cet état :</p>
+  <script type="text/x-code" data-lang="json" data-file="Event Store — produit P-001">
+    [
+      { "seq": 0, "type": "ProductCreatedEvent",      "payload": { "id": "P-001", "quantity": 25, "state": "DISPONIBLE" } },
+      { "seq": 1, "type": "ProductStockChangedEvent", "payload": { "id": "P-001", "delta": -5, "newQuantity": 20 } },
+      { "seq": 2, "type": "ProductStockChangedEvent", "payload": { "id": "P-001", "delta": -2, "newQuantity": 18 } }
+    ]
+  </script>
+  <p>L'état actuel s'obtient en <strong>rejouant</strong> les événements. On gagne un historique complet (audit), la possibilité de reconstruire n'importe quelle base de lecture, et de nouvelles projections à partir d'événements passés.</p>
+
+  <h2>Les briques Axon</h2>
+  <table>
+    <thead><tr><th>Notion</th><th>Définition</th><th>Dans le projet</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Commande</strong></td><td>Intention de modifier (« créer ce client »). Peut être refusée. Nom à l'impératif.</td><td><code>CreateCustomerCommand</code> (record)</td></tr>
+      <tr><td><strong>Événement</strong></td><td>Fait passé, immuable (« le client a été créé »). Nom au passé.</td><td><code>CustomerCreatedEvent</code></td></tr>
+      <tr><td><strong>Requête</strong> (query)</td><td>Demande de lecture.</td><td><code>GetAllCustomersQuery</code></td></tr>
+      <tr><td><strong>Agrégat</strong></td><td>Objet de la partie Command qui reçoit les commandes, vérifie les règles métier et produit des événements. Son état est reconstruit à partir de ses événements.</td><td><code>CustomerAggregate</code> (<code>@Aggregate</code>)</td></tr>
+      <tr><td><strong>Projection</strong> (event handler)</td><td>Écoute les événements et met à jour la base de lecture.</td><td><code>CustomerEventHandler</code> (<code>@EventHandler</code>)</td></tr>
+      <tr><td><strong>Query handler</strong></td><td>Répond aux requêtes en lisant la base de lecture.</td><td><code>CustomerQueryHandler</code> (<code>@QueryHandler</code>)</td></tr>
+      <tr><td><strong>Gateways</strong></td><td>Points d'entrée pour envoyer commandes et requêtes sur les bus.</td><td><code>CommandGateway</code>, <code>QueryGateway</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Le cycle complet d'une commande</h2>
+  <ol class="flow">
+    <li><span>Le contrôleur REST (<code>/commands/customers</code>) construit une commande et l'envoie avec <code>commandGateway.send(...)</code>.</span></li>
+    <li><span>Axon Server route la commande vers le service qui possède un <code>@CommandHandler</code> pour ce type.</span></li>
+    <li><span>Axon charge l'agrégat : il crée un objet vide (constructeur sans argument) puis lui rejoue ses événements passés via les <code>@EventSourcingHandler</code>.</span></li>
+    <li><span>Le <code>@CommandHandler</code> vérifie les règles ; si tout va bien il appelle <code>AggregateLifecycle.apply(event)</code>, sinon il lève une exception (la commande est refusée, rien n'est stocké).</span></li>
+    <li><span><code>apply</code> exécute immédiatement le <code>@EventSourcingHandler</code> (l'état change) puis, à la fin de la commande, l'événement est ajouté à l'Event Store.</span></li>
+    <li><span>Les <code>@EventHandler</code> des projections reçoivent l'événement et écrivent dans MySQL. Les <code>@QueryHandler</code> lisent ensuite ces tables.</span></li>
+  </ol>
+  <div class="callout warning">
+    <i class="bi bi-exclamation-triangle"></i>
+    <div><strong>Règle d'or des agrégats</strong><p>Les règles métier vont dans les <code>@CommandHandler</code> ; les <code>@EventSourcingHandler</code> ne font que <em>modifier l'état</em>, sans condition. Ils sont rejoués à chaque chargement de l'agrégat : un événement déjà stocké est un fait accompli, il ne peut plus être refusé.</p></div>
+  </div>
+
+  <h2>Organisation commune des trois services</h2>
+  <pre class="tree"><b>commonapi/</b>          <em># contrat partagé par Command et Query</em>
+├── <b>commands/</b>       <em># records + @TargetAggregateIdentifier</em>
+├── <b>events/</b>
+├── <b>queries/</b>
+├── <b>dtos/</b>           <em># corps JSON reçus / renvoyés par l'API</em>
+└── <b>enums/</b>
+<b>command/</b>
+├── <b>aggregates/</b>     <em># @Aggregate</em>
+└── <b>controllers/</b>    <em># /commands/** -> CommandGateway</em>
+<b>query/</b>
+├── <b>entities/</b>       <em># @Entity (modèle de lecture)</em>
+├── <b>repositories/</b>   <em># JpaRepository</em>
+├── <b>handlers/</b>       <em># @EventHandler (projection) + @QueryHandler</em>
+└── <b>controllers/</b>    <em># /queries/** -> QueryGateway</em></pre>
+
+  <h2>Configuration Axon commune</h2>
+  <ol class="steps">
+    <li>
+      <h3>La dépendance</h3>
+      <script type="text/x-code" data-lang="xml" data-file="customer-service/pom.xml (extrait)">
+        <properties>
+            <axon.version>4.13.2</axon.version>
+        </properties>
+        <!-- Axon Framework : CQRS + Event Sourcing (Axon Server = Event Store + bus de messages) -->
+        <dependency>
+            <groupId>org.axonframework</groupId>
+            <artifactId>axon-spring-boot-starter</artifactId>
+            <version>${axon.version}</version>
+        </dependency>
+      </script>
+      <p>Le starter configure tout automatiquement : connexion à Axon Server, Event Store, bus, découverte des classes annotées, et — comme JPA est présent — un <strong>token store JPA</strong> (table <code>token_entry</code>) qui mémorise jusqu'où chaque projection a lu le flux d'événements.</p>
+    </li>
+    <li>
+      <h3>Les propriétés (config-repo)</h3>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/customer-service.properties (extrait)">
+        # Adresse d'Axon Server (Event Store + Command Bus + Query Bus + Event Bus)
+        axon.axonserver.servers=${AXON_SERVER:localhost:8124}
+        # Sérialisation JSON (Jackson) des commandes, événements et requêtes (au lieu de XStream)
+        axon.serializer.general=jackson
+        axon.serializer.events=jackson
+        axon.serializer.messages=jackson
+      </script>
+      <p><strong>Jackson plutôt que XStream</strong> : XStream (défaut d'Axon 4) produit du XML lié aux noms de classes Java et affiche des avertissements de sécurité. JSON est lisible dans le tableau de bord d'Axon Server et fonctionne directement avec les records Java.</p>
+    </li>
+  </ol>
+
+  <div class="callout">
+    <i class="bi bi-info-circle"></i>
+    <div><strong>Un contexte partagé par tous les services</strong><p>Les trois services utilisent le contexte <code>default</code> d'Axon Server : leurs événements sont dans le même flux. Chaque projection ignore simplement les types qu'elle ne connaît pas. En revanche, les identifiants d'agrégats doivent être uniques dans tout le contexte : on utilise des UUID, et des préfixes pour les données de démo (<code>C-001</code>, <code>CAT-1</code>, <code>P-001</code>).</p></div>
+  </div>
+
+  <p>On applique maintenant tout cela au service le plus simple : <a href="06-customer-service.html">Customer-Service</a>.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

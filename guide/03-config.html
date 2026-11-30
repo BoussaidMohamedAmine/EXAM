@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Config Service · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 3 · Config Service</h1>
+  <p class="lead">Centraliser la configuration de tous les micro-services dans un dossier unique, <code>config-repo/</code>, servi par Spring Cloud Config Server.</p>
+
+  <h2>Pourquoi ?</h2>
+  <p>Sans serveur de configuration, l'adresse d'Eureka, le secret JWT ou l'adresse d'Axon Server seraient recopiés dans 7 fichiers <code>application.properties</code>. Changer le secret JWT voudrait dire modifier et redéployer 7 services. Avec un <strong>Config Server</strong>, chaque service demande sa configuration au démarrage : on la modifie à un seul endroit.</p>
+  <table>
+    <thead><tr><th>Fichier de config-repo</th><th>Servi à</th><th>Contenu</th></tr></thead>
+    <tbody>
+      <tr><td><code>application.properties</code></td><td>tous les services</td><td>Eureka, Actuator, secret JWT, messages d'erreur</td></tr>
+      <tr><td><code>gateway-service.properties</code></td><td>gateway</td><td>CORS, cache du load balancer</td></tr>
+      <tr><td><code>auth-service.properties</code></td><td>auth</td><td>base de données, durée des tokens</td></tr>
+      <tr><td><code>customer-service.properties</code>, <code>inventory-…</code>, <code>order-…</code></td><td>services Axon</td><td>base de lecture, Axon Server, sérialisation, (Kafka pour order)</td></tr>
+      <tr><td><code>analytics-service.properties</code></td><td>analytics</td><td>Kafka Streams, topics, taille de fenêtre</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Le serveur</h3>
+      <p>Dépendances : <strong>Config Server</strong>, <strong>Eureka Discovery Client</strong>, <strong>Actuator</strong>.</p>
+      <script type="text/x-code" data-lang="java" data-file="config-service/src/main/java/ma/enset/ecom/configservice/ConfigServiceApplication.java">
+        @SpringBootApplication
+        @EnableConfigServer
+        public class ConfigServiceApplication {
+            public static void main(String[] args) {
+                SpringApplication.run(ConfigServiceApplication.class, args);
+            }
+        }
+      </script>
+      <script type="text/x-code" data-lang="ini" data-file="config-service/src/main/resources/application.properties">
+        spring.application.name=config-service
+        server.port=8888
+
+        # Profil "native" : les fichiers de configuration sont lus dans un dossier local
+        # (en production on utiliserait plutôt un dépôt Git : spring.cloud.config.server.git.uri=...)
+        spring.profiles.active=native
+        # En local : dossier ../config-repo (lancement depuis config-service/) ; dans Docker : /config-repo (volume)
+        spring.cloud.config.server.native.search-locations=${CONFIG_REPO:file:../config-repo/}
+
+        # Le config-service s'enregistre aussi dans Eureka (visible dans le tableau de bord)
+        eureka.client.service-url.defaultZone=${EUREKA_URL:http://localhost:8761/eureka/}
+        eureka.instance.prefer-ip-address=true
+        eureka.instance.ip-address=127.0.0.1
+      </script>
+      <ul>
+        <li><strong>Profil <code>native</code></strong> : lit un dossier du disque. Le profil par défaut (<code>git</code>) demanderait un dépôt Git ; le dossier local est plus simple pour un examen et se monte facilement en volume Docker.</li>
+        <li>Dans Docker, <code>CONFIG_REPO=file:/config-repo/</code> et le dossier est monté en lecture seule : <code>./config-repo:/config-repo:ro</code>.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>La configuration partagée</h3>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/application.properties">
+        # ---- Eureka ----
+        eureka.client.service-url.defaultZone=${EUREKA_URL:http://localhost:8761/eureka/}
+        eureka.instance.prefer-ip-address=true
+        eureka.instance.instance-id=${spring.application.name}:${server.port}
+        # Découverte plus rapide (défaut : 30 s)
+        eureka.client.registry-fetch-interval-seconds=5
+
+        # ---- Actuator ----
+        management.endpoints.web.exposure.include=health,info,refresh
+        management.endpoint.health.show-details=always
+
+        # ---- Sécurité : secret partagé pour signer / vérifier les JWT (HS256, 32 caractères min.) ----
+        jwt.secret=${JWT_SECRET:ecom-dev-secret-change-me-0123456789abcdef}
+
+        # Inclure le message des erreurs dans les réponses JSON
+        server.error.include-message=always
+
+        # Message de test : GET /config (voir les ConfigTestController)
+        global.params.p1=${GLOBAL_P1:valeur-globale-1}
+      </script>
+      <div class="callout">
+        <i class="bi bi-info-circle"></i>
+        <div><strong>Qui résout les <code>${...}</code> ?</strong><p>Le Config Server renvoie le texte brut <code>${JWT_SECRET:...}</code> ; c'est le service client qui le résout avec <em>ses</em> variables d'environnement. Une même config sert donc en local (valeur par défaut) et dans Docker (variable du docker-compose).</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Exemple de config spécifique : order-service</h3>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/order-service.properties">
+        # ---- Base de LECTURE (partie Query) : H2 en local, MySQL dans Docker (DB_URL) ----
+        # L'Event Store (partie Command) est dans Axon Server, pas dans cette base.
+        spring.datasource.url=${DB_URL:jdbc:h2:mem:order-db}
+        spring.datasource.username=${DB_USER:sa}
+        spring.datasource.password=${DB_PASSWORD:}
+        spring.jpa.hibernate.ddl-auto=update
+        spring.jpa.open-in-view=false
+
+        # ---- Axon ----
+        # Adresse d'Axon Server (Event Store + Command Bus + Query Bus + Event Bus)
+        axon.axonserver.servers=${AXON_SERVER:localhost:8124}
+        # Sérialisation JSON (Jackson) des commandes, événements et requêtes (au lieu de XStream)
+        axon.serializer.general=jackson
+        axon.serializer.events=jackson
+        axon.serializer.messages=jackson
+
+        # Swagger UI : http://localhost:<port>/swagger-ui.html
+        springdoc.swagger-ui.path=/swagger-ui.html
+
+        # ---- Kafka : chaque commande créée est publiée dans le topic "orders" (lu par analytics-service) ----
+        spring.kafka.bootstrap-servers=${KAFKA_BROKERS:localhost:9092}
+        spring.kafka.producer.key-serializer=org.apache.kafka.common.serialization.StringSerializer
+        spring.kafka.producer.value-serializer=org.springframework.kafka.support.serializer.JsonSerializer
+        # Pas d'en-tête de type Java : le consommateur n'a pas besoin de la même classe
+        spring.kafka.producer.properties.spring.json.add.type.headers=false
+        app.kafka.orders-topic=orders
+
+        # Le handler qui publie dans Kafka tourne dans le thread de la commande (pas de rejeu de l'historique)
+        axon.eventhandling.processors.kafka-publisher.mode=subscribing
+      </script>
+      <p>Les lignes Axon et Kafka sont détaillées aux <a href="05-cqrs-axon.html">étapes 5</a> et <a href="09-analytics-service.html">9</a>.</p>
+    </li>
+    <li>
+      <h3>Côté clients : importer la configuration</h3>
+      <p>Le fichier local de chaque service ne garde que son nom, son port et l'adresse du Config Service :</p>
+      <script type="text/x-code" data-lang="ini" data-file="customer-service/src/main/resources/application.properties">
+        spring.application.name=customer-service
+        server.port=8081
+        # Base de lecture, Axon Server, JWT, Eureka : récupérés auprès du config-service
+        # (config-repo/application.properties + config-repo/customer-service.properties)
+        spring.config.import=configserver:${CONFIG_SERVER_URL:http://localhost:8888}
+        # En local : enregistrement Eureka avec 127.0.0.1 (Docker : IP du conteneur, voir Dockerfile)
+        eureka.instance.ip-address=127.0.0.1
+      </script>
+      <ul>
+        <li><code>spring.application.name</code> sert de clé : le Config Server renvoie <code>application.properties</code> + <code>customer-service.properties</code>.</li>
+        <li>Pas de préfixe <code>optional:</code> : sans Config Service, le service refuse de démarrer, plutôt que de démarrer sans secret JWT.</li>
+      </ul>
+      <div class="callout warning">
+        <i class="bi bi-exclamation-triangle"></i>
+        <div><strong>Ne mettez pas <code>eureka.instance.ip-address</code> dans config-repo</strong><p>Par défaut, les propriétés venant du Config Server sont prioritaires sur les propriétés système (<code>-D...</code>). Si l'IP était dans config-repo, elle écraserait l'IP réelle du conteneur passée par l'<code>ENTRYPOINT</code> Docker, et la gateway enverrait les requêtes vers 127.0.0.1. Elle reste donc dans le fichier local.</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Démonstration : lire et rafraîchir une valeur</h3>
+      <script type="text/x-code" data-lang="java" data-file="customer-service/src/main/java/ma/enset/ecom/customerservice/config/ConfigTestController.java">
+        @RestController
+        @RefreshScope
+        public class ConfigTestController {
+
+            @Value("${global.params.p1}")
+            private String p1;
+
+            @Value("${axon.axonserver.servers}")
+            private String axonServer;
+
+            @GetMapping("/config")
+            public Map<String, String> config() {
+                return Map.of("global.params.p1", p1, "axon.axonserver.servers", axonServer);
+            }
+        }
+      </script>
+      <p><code>@RefreshScope</code> : après modification de <code>config-repo</code>, un <code>POST /actuator/refresh</code> sur le service recrée ce bean avec les nouvelles valeurs, sans redémarrage.</p>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    cd config-service && ./mvnw spring-boot:run
+
+    # Configuration servie à order-service (profil default)
+    curl http://localhost:8888/order-service/default
+    # {"name":"order-service","profiles":["default"],"propertySources":[
+    #    {"name":"file:../config-repo/order-service.properties", ...},
+    #    {"name":"file:../config-repo/application.properties", ...}]}
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

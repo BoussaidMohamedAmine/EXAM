@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Discovery (Eureka) · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 2 · Discovery Service (Eureka)</h1>
+  <p class="lead">Le premier service technique : un annuaire où chaque micro-service déclare son adresse, pour que les autres le trouvent par son nom.</p>
+
+  <h2>Pourquoi ?</h2>
+  <p>Dans un système distribué, les adresses changent : un conteneur recréé obtient une nouvelle IP, un service peut tourner en plusieurs exemplaires. Plutôt que d'écrire <code>http://172.18.0.7:8083</code> en dur, la gateway et OpenFeign demandent à l'annuaire « où est <code>order-service</code> ? ». C'est la <strong>découverte de services</strong> (<em>service discovery</em>).</p>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Créer le projet</h3>
+      <p>Sur start.spring.io : dépendances <strong>Eureka Server</strong> et <strong>Spring Boot Actuator</strong> (pour le healthcheck Docker).</p>
+      <script type="text/x-code" data-lang="xml" data-file="discovery-service/pom.xml (extrait)">
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-netflix-eureka-server</artifactId>
+        </dependency>
+      </script>
+    </li>
+    <li>
+      <h3>Activer le serveur Eureka</h3>
+      <script type="text/x-code" data-lang="java" data-file="discovery-service/src/main/java/ma/enset/ecom/discoveryservice/DiscoveryServiceApplication.java">
+        @SpringBootApplication
+        @EnableEurekaServer
+        public class DiscoveryServiceApplication {
+            public static void main(String[] args) {
+                SpringApplication.run(DiscoveryServiceApplication.class, args);
+            }
+        }
+      </script>
+      <p><code>@EnableEurekaServer</code> transforme l'application en annuaire avec un tableau de bord web.</p>
+    </li>
+    <li>
+      <h3>Configuration</h3>
+      <script type="text/x-code" data-lang="ini" data-file="discovery-service/src/main/resources/application.properties">
+        spring.application.name=discovery-service
+        server.port=8761
+        # Le serveur Eureka ne s'enregistre pas auprès de lui-même
+        eureka.client.register-with-eureka=false
+        eureka.client.fetch-registry=false
+      </script>
+      <p>Le serveur embarque aussi un client Eureka ; sans ces deux lignes il essaierait de s'enregistrer auprès de lui-même et afficherait des erreurs en boucle.</p>
+      <div class="callout">
+        <i class="bi bi-info-circle"></i>
+        <div><strong>Pourquoi Eureka n'utilise pas le Config Service ?</strong><p>C'est le tout premier service démarré, et le Config Service s'enregistre lui-même dans Eureka. Sa configuration reste donc locale et minimale.</p></div>
+      </div>
+    </li>
+    <li>
+      <h3>Côté clients : s'enregistrer</h3>
+      <p>Chaque autre service a la dépendance <code>spring-cloud-starter-netflix-eureka-client</code> et reçoit, via le Config Service, la configuration partagée :</p>
+      <script type="text/x-code" data-lang="ini" data-file="config-repo/application.properties (extrait)">
+        eureka.client.service-url.defaultZone=${EUREKA_URL:http://localhost:8761/eureka/}
+        eureka.instance.prefer-ip-address=true
+        eureka.instance.instance-id=${spring.application.name}:${server.port}
+        # Découverte plus rapide (défaut : 30 s)
+        eureka.client.registry-fetch-interval-seconds=5
+      </script>
+      <ul>
+        <li><code>${EUREKA_URL:...}</code> : la variable d'environnement <code>EUREKA_URL</code> (fournie par docker-compose) si elle existe, sinon <code>localhost</code>.</li>
+        <li><code>prefer-ip-address</code> : le service s'annonce par son IP plutôt que par un nom d'hôte que les autres ne sauraient pas résoudre.</li>
+        <li>L'IP elle-même vient du fichier local de chaque service (<code>eureka.instance.ip-address=127.0.0.1</code>) ou, dans Docker, de l'<code>ENTRYPOINT</code> qui passe <code>-Deureka.instance.ip-address=$(hostname -i)</code> (voir <a href="13-docker.html">étape 13</a>).</li>
+      </ul>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    cd discovery-service
+    ./mvnw spring-boot:run
+    # Ouvrir http://localhost:8761 : la liste "Instances currently registered" est vide pour l'instant.
+    # Elle se remplira au fil des étapes : CONFIG-SERVICE, GATEWAY-SERVICE, CUSTOMER-SERVICE...
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

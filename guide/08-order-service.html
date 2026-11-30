@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Order-Service · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 8 · Order-Service</h1>
+  <p class="lead">Question 6 de l'énoncé. Une commande concerne un client et contient plusieurs lignes (produit, quantité, prix unitaire, remise). Elle suit un cycle de vie : Créée, Activée, en Préparation, Expédiée, Livrée — ou Abandonnée. C'est le service le plus riche : il appelle les deux autres et alimente Kafka.</p>
+
+  <h2>Pourquoi ce service est différent</h2>
+  <ul>
+    <li>Il a besoin de données d'autres services (client, prix et stock des produits) : appels <strong>OpenFeign</strong> via Eureka, en relayant le token JWT.</li>
+    <li>L'agrégat impose une <strong>machine à états</strong> : toutes les transitions de statut ne sont pas permises.</li>
+    <li>Chaque commande créée est republiée dans <strong>Kafka</strong> pour l'analytique temps réel.</li>
+  </ul>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Le cycle de vie dans l'énumération</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../commonapi/enums/OrderStatus.java">
+        /**
+         * Statut d'une commande (énoncé : Créée, Activée, Abandonnée, en Préparation, Expédiée, Livrée).
+         * Cycle de vie autorisé :
+         *   CREEE -> ACTIVEE -> EN_PREPARATION -> EXPEDIEE -> LIVREE
+         *   (CREEE | ACTIVEE | EN_PREPARATION) -> ABANDONNEE
+         */
+        public enum OrderStatus {
+            CREEE,
+            ACTIVEE,
+            ABANDONNEE,
+            EN_PREPARATION,
+            EXPEDIEE,
+            LIVREE;
+
+            /** Statuts que l'on peut atteindre depuis le statut courant. */
+            public Set<OrderStatus> nextStatuses() {
+                return switch (this) {
+                    case CREEE -> Set.of(ACTIVEE, ABANDONNEE);
+                    case ACTIVEE -> Set.of(EN_PREPARATION, ABANDONNEE);
+                    case EN_PREPARATION -> Set.of(EXPEDIEE, ABANDONNEE);
+                    case EXPEDIEE -> Set.of(LIVREE);
+                    case LIVREE, ABANDONNEE -> Set.of();
+                };
+            }
+
+            public boolean canMoveTo(OrderStatus target) {
+                return nextStatuses().contains(target);
+            }
+        }
+      </script>
+      <p>Le <code>switch</code> exhaustif de Java 21 : ajouter un statut sans le traiter provoque une erreur de compilation.</p>
+    </li>
+    <li>
+      <h3>La ligne de commande, copiée dans les messages</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../commonapi/model/OrderLineData.java">
+        /**
+         * Une ligne de commande telle qu'elle voyage dans les commandes et les événements.
+         * Le nom et le prix du produit sont COPIÉS au moment de la commande : si le prix change
+         * plus tard dans l'inventaire, la commande garde le prix payé.
+         *
+         * @param discount remise en pourcentage (0 à 100)
+         */
+        public record OrderLineData(
+                String lineId,
+                String productId,
+                String productName,
+                int quantity,
+                double unitPrice,
+                double discount) {
+
+            /** Montant de la ligne après remise. */
+            public double amount() {
+                return Math.round(quantity * unitPrice * (1 - discount / 100) * 100.0) / 100.0;
+            }
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../commonapi/events/OrderEvents.java">
+        public final class OrderEvents {
+
+            private OrderEvents() {
+            }
+
+            public record OrderCreatedEvent(
+                    String id,
+                    String customerId,
+                    String customerName,
+                    Instant orderDate,
+                    LocalDate deliveryDate,
+                    String deliveryAddress,
+                    OrderStatus status,
+                    List<OrderLineData> lines,
+                    double total) {
+            }
+
+            public record OrderStatusChangedEvent(String id, OrderStatus oldStatus, OrderStatus newStatus, Instant date) {
+            }
+        }
+      </script>
+    </li>
+    <li>
+      <h3>L'agrégat Commande</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../command/aggregates/OrderAggregate.java">
+        @Aggregate
+        @NoArgsConstructor
+        public class OrderAggregate {
+
+            @AggregateIdentifier
+            private String orderId;
+            private String customerId;
+            private OrderStatus status;
+            private List<OrderLineData> lines;
+
+            @CommandHandler
+            public OrderAggregate(CreateOrderCommand command) {
+                if (command.lines() == null || command.lines().isEmpty())
+                    throw new IllegalArgumentException("La commande doit contenir au moins une ligne");
+                if (command.deliveryDate() != null && command.deliveryDate().isBefore(LocalDate.now()))
+                    throw new IllegalArgumentException("La date de livraison ne peut pas être dans le passé");
+                for (OrderLineData line : command.lines()) {
+                    if (line.quantity() <= 0) throw new IllegalArgumentException("Quantité invalide pour " + line.productName());
+                    if (line.discount() < 0 || line.discount() > 100) throw new IllegalArgumentException("Remise invalide");
+                }
+                double total = Math.round(command.lines().stream().mapToDouble(OrderLineData::amount).sum() * 100.0) / 100.0;
+                apply(new OrderCreatedEvent(command.id(), command.customerId(), command.customerName(), Instant.now(),
+                        command.deliveryDate(), command.deliveryAddress(), OrderStatus.CREEE, command.lines(), total));
+            }
+
+            @CommandHandler
+            public void handle(ChangeOrderStatusCommand command) {
+                if (!status.canMoveTo(command.status())) {
+                    throw new IllegalStateException("Transition interdite : " + status + " -> " + command.status()
+                            + (status.nextStatuses().isEmpty() ? " (statut final)" : " (autorisé : " + status.nextStatuses() + ")"));
+                }
+                apply(new OrderStatusChangedEvent(orderId, status, command.status(), Instant.now()));
+            }
+
+            @EventSourcingHandler
+            public void on(OrderCreatedEvent event) {
+                this.orderId = event.id();
+                this.customerId = event.customerId();
+                this.status = event.status();
+                this.lines = event.lines();
+            }
+
+            @EventSourcingHandler
+            public void on(OrderStatusChangedEvent event) {
+                this.status = event.newStatus();
+            }
+        }
+      </script>
+      <p>L'agrégat ne garde que l'état utile à ses décisions (surtout <code>status</code>). Le total est calculé <em>une fois</em>, dans le command handler, et stocké dans l'événement : le rejouer donnera toujours le même total, même si la formule change plus tard.</p>
+    </li>
+    <li>
+      <h3>Les clients Feign vers les autres services</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../command/feign/CustomerRestClient.java">
+        /**
+         * Client REST vers customer-service. "customer-service" est le nom Eureka :
+         * Spring Cloud LoadBalancer trouve l'adresse réelle dans l'annuaire.
+         */
+        @FeignClient(name = "customer-service")
+        public interface CustomerRestClient {
+
+            @GetMapping("/queries/customers/{id}")
+            Customer getCustomerById(@PathVariable("id") String id);
+
+            record Customer(String id, String name, String address, String email, String phone) {
+            }
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../command/feign/ProductRestClient.java">
+        @FeignClient(name = "inventory-service")
+        public interface ProductRestClient {
+
+            @GetMapping("/queries/products/{id}")
+            Product getProductById(@PathVariable("id") String id);
+
+            record Product(String id, String name, double price, int quantity, String state) {
+            }
+        }
+      </script>
+      <ul>
+        <li><strong>OpenFeign</strong> génère l'implémentation de l'interface : on appelle une méthode Java, Feign envoie la requête HTTP. <code>@EnableFeignClients</code> sur la classe principale l'active.</li>
+        <li>Les records <code>Customer</code> / <code>Product</code> sont des copies locales du JSON : order-service ne dépend d'aucune classe des autres services.</li>
+      </ul>
+      <p>Les autres services étant sécurisés, un intercepteur ajoute le token à chaque appel Feign :</p>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../security/FeignAuthConfig.java (extrait)">
+        @Bean
+        RequestInterceptor bearerTokenInterceptor() {
+            return template -> {
+                String incoming = null;
+                if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                    incoming = attrs.getRequest().getHeader(HttpHeaders.AUTHORIZATION);
+                }
+                template.header(HttpHeaders.AUTHORIZATION, incoming != null ? incoming : "Bearer " + serviceToken());
+            };
+        }
+      </script>
+      <p>Appel déclenché par un utilisateur : on relaie <em>son</em> token. Appel interne sans requête entrante : on signe un token de service de 5 minutes avec le secret partagé (même mécanisme que l'exemplaire).</p>
+    </li>
+    <li>
+      <h3>Le contrôleur de commande : vérifier puis envoyer</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../command/controllers/OrderCommandController.java (extrait)">
+        @PostMapping
+        @ResponseStatus(HttpStatus.CREATED)
+        public CompletableFuture<String> create(@Valid @RequestBody CreateOrderRequestDTO request) {
+            Customer customer = fetchCustomer(request.customerId());
+
+            List<OrderLineData> lines = new ArrayList<>();
+            for (OrderLineRequestDTO line : request.lines()) {
+                Product product = fetchProduct(line.productId());
+                if (!"DISPONIBLE".equals(product.state()))
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Produit « " + product.name() + " » non disponible (" + product.state() + ")");
+                if (line.quantity() > product.quantity())
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Stock insuffisant pour « " + product.name() + " » : " + product.quantity() + " disponible(s)");
+                lines.add(new OrderLineData(UUID.randomUUID().toString(), product.id(), product.name(),
+                        line.quantity(), product.price(), line.discount()));
+            }
+
+            String address = request.deliveryAddress() != null && !request.deliveryAddress().isBlank()
+                    ? request.deliveryAddress() : customer.address();
+            return commandGateway.send(new CreateOrderCommand(UUID.randomUUID().toString(), customer.id(),
+                    customer.name(), address, request.deliveryDate(), lines));
+        }
+
+        @PutMapping("/{id}/status")
+        public CompletableFuture<Void> changeStatus(@PathVariable String id, @Valid @RequestBody ChangeStatusRequestDTO request) {
+            return commandGateway.send(new ChangeOrderStatusCommand(id, request.status()));
+        }
+
+        private Customer fetchCustomer(String id) {
+            try {
+                return customerRestClient.getCustomerById(id);
+            } catch (FeignException.NotFound e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Client introuvable : " + id);
+            } catch (FeignException e) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "customer-service indisponible");
+            }
+        }
+      </script>
+      <ul>
+        <li>Le <strong>prix vient de l'inventaire</strong>, jamais du front : un utilisateur ne peut pas choisir son prix.</li>
+        <li>L'adresse de livraison par défaut est celle du client.</li>
+        <li>Les appels Feign se font <em>avant</em> l'envoi de la commande, dans le thread de la requête HTTP : c'est ce qui permet de relayer le token de l'utilisateur.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Le modèle de lecture : Order et OrderLine</h3>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../query/entities/Order.java">
+        /** Modèle de lecture : commande (table "orders" : "order" est un mot réservé SQL). */
+        @Entity
+        @Table(name = "orders")
+        @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+        public class Order {
+            @Id
+            private String id;
+            private String customerId;
+            private String customerName;
+            private Instant orderDate;
+            private LocalDate deliveryDate;
+            private String deliveryAddress;
+            @Enumerated(EnumType.STRING)
+            private OrderStatus status;
+            private double total;
+
+            @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
+            @Builder.Default
+            private List<OrderLine> lines = new ArrayList<>();
+        }
+      </script>
+      <div class="callout danger">
+        <i class="bi bi-bug"></i>
+        <div><strong>Piège : la table « order »</strong><p><code>ORDER</code> est un mot réservé SQL (<code>ORDER BY</code>). Une entité <code>Order</code> sans <code>@Table(name = "orders")</code> fait échouer la création de la table sous MySQL. Autre précaution : <code>@Getter @Setter</code> plutôt que <code>@Data</code>, car le <code>toString()</code>/<code>hashCode()</code> généré par <code>@Data</code> boucle à l'infini entre <code>Order.lines</code> et <code>OrderLine.order</code>.</p></div>
+      </div>
+      <p>Le query handler renvoie des DTO (<code>OrderView</code>, <code>OrderLineView</code>) plutôt que les entités : pas de référence circulaire à sérialiser, et le contrat de l'API ne dépend pas du schéma de la base.</p>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../query/handlers/OrderQueryHandler.java (extrait)">
+        @QueryHandler
+        public OrderView[] on(GetAllOrdersQuery query) {
+            // Tableaux plutôt que List : Jackson y garde le type des éléments (voir le guide, page Dépannage)
+            return orderRepository.findAllByOrderByOrderDateDesc().stream().map(OrderQueryHandler::toView).toArray(OrderView[]::new);
+        }
+
+        private static OrderView toView(Order o) {
+            List<OrderLineView> lines = o.getLines().stream()
+                    .map(l -> new OrderLineView(l.getId(), l.getProductId(), l.getProductName(), l.getQuantity(),
+                            l.getUnitPrice(), l.getDiscount(), l.getAmount()))
+                    .toList();
+            return new OrderView(o.getId(), o.getCustomerId(), o.getCustomerName(), o.getOrderDate(),
+                    o.getDeliveryDate(), o.getDeliveryAddress(), o.getStatus(), o.getTotal(), lines);
+        }
+      </script>
+    </li>
+    <li>
+      <h3>Le pont Axon → Kafka</h3>
+      <p>Un second event handler, dans son propre groupe de traitement, republie chaque <code>OrderCreatedEvent</code> dans le topic Kafka <code>orders</code> :</p>
+      <script type="text/x-code" data-lang="java" data-file="order-service/.../kafka/OrderKafkaPublisher.java">
+        @Component
+        @ProcessingGroup("kafka-publisher")
+        @Slf4j
+        public class OrderKafkaPublisher {
+
+            private final KafkaTemplate<String, Object> kafkaTemplate;
+            private final String topic;
+
+            public OrderKafkaPublisher(KafkaTemplate<String, Object> kafkaTemplate,
+                                       @Value("${app.kafka.orders-topic:orders}") String topic) {
+                this.kafkaTemplate = kafkaTemplate;
+                this.topic = topic;
+            }
+
+            @EventHandler
+            public void on(OrderCreatedEvent event) {
+                int items = event.lines().stream().mapToInt(OrderLineData::quantity).sum();
+                OrderMessage message = new OrderMessage(event.id(), event.customerId(), event.customerName(),
+                        event.total(), items, event.orderDate().toString());
+                kafkaTemplate.send(topic, event.id(), message)
+                        .whenComplete((result, error) -> {
+                            if (error != null) log.error("Kafka : échec de publication de la commande {}", event.id(), error);
+                            else log.info("Kafka -> topic {} : commande {} ({} DH)", topic, event.id(), event.total());
+                        });
+            }
+
+            /** Crée le topic au démarrage s'il n'existe pas (KafkaAdmin). */
+            @Bean
+            NewTopic ordersTopic(@Value("${app.kafka.orders-topic:orders}") String name) {
+                return TopicBuilder.name(name).partitions(1).replicas(1).build();
+            }
+        }
+      </script>
+      <table>
+        <thead><tr><th>Élément</th><th>Explication</th></tr></thead>
+        <tbody>
+          <tr><td><code>@ProcessingGroup("kafka-publisher")</code></td><td>Un groupe séparé de la projection : si Kafka est lent, la base de lecture n'est pas ralentie.</td></tr>
+          <tr><td><code>mode=subscribing</code> (config-repo)</td><td>Le handler est appelé dans le thread qui publie l'événement. Un processeur <em>tracking</em> rejouerait tout l'historique au premier démarrage et republierait d'anciennes commandes dans Kafka, faussant l'analytique.</td></tr>
+          <tr><td><code>OrderMessage</code></td><td>Un record dédié, le <strong>contrat d'intégration</strong> : on n'expose pas l'événement Axon interne aux autres systèmes.</td></tr>
+          <tr><td><code>spring.json.add.type.headers=false</code></td><td>Le JSON n'emporte pas le nom de la classe Java : analytics-service le lit avec sa propre classe.</td></tr>
+          <tr><td>clé = <code>event.id()</code></td><td>Les messages d'une même commande iraient dans la même partition (ordre garanti).</td></tr>
+        </tbody>
+      </table>
+    </li>
+  </ol>
+
+  <h2>Sécurité spécifique</h2>
+  <script type="text/x-code" data-lang="java" data-file="order-service/.../security/SecurityConfig.java (extrait)">
+    // Lecture : tout utilisateur connecté
+    .requestMatchers(HttpMethod.GET, "/**").authenticated()
+    // Passer une commande : tout utilisateur connecté (ADMIN ou USER)
+    .requestMatchers(HttpMethod.POST, "/commands/orders").authenticated()
+    // Autres écritures (changement de statut) : administrateur
+    .anyRequest().hasRole("ADMIN"))
+  </script>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    # Passer une commande (le token "user" suffit)
+    curl -X POST http://localhost:9999/ORDER-SERVICE/commands/orders \
+      -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+      -d '{"customerId":"C-002","deliveryDate":"2026-12-15",
+           "lines":[{"productId":"P-001","quantity":1,"discount":10},
+                    {"productId":"P-007","quantity":2,"discount":0}]}'
+    # -> "3f6c...-..."  (identifiant de la commande)
+
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/ORDER-SERVICE/queries/orders/<id>
+    # total = 9500 x 0,9 + 2 x 250 = 9050.0 ; status = CREEE
+
+    # Transition interdite : CREEE -> LIVREE
+    curl -X PUT http://localhost:9999/ORDER-SERVICE/commands/orders/<id>/status \
+      -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"LIVREE"}'
+    # {"status":400,"message":"Transition interdite : CREEE -> LIVREE (autorisé : [ACTIVEE, ABANDONNEE])"}
+
+    # Le message Kafka
+    docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+      --bootstrap-server kafka:29092 --topic orders --from-beginning
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

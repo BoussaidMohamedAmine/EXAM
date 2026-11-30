@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inventory-Service · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 7 · Inventory-Service</h1>
+  <p class="lead">Question 5 de l'énoncé. Des produits rangés par catégorie, avec un prix, une quantité en stock et un état (Disponible, Rupture, Production, Abandon). Deux agrégats, et de vraies règles métier sur le stock.</p>
+
+  <h2>Le modèle</h2>
+  <table>
+    <thead><tr><th>Classe</th><th>Attributs</th></tr></thead>
+    <tbody>
+      <tr><td><code>Category</code></td><td>id, name, description</td></tr>
+      <tr><td><code>Product</code></td><td>id, name, price, quantity, state (<code>ProductState</code>), category</td></tr>
+      <tr><td><code>ProductState</code></td><td><code>DISPONIBLE</code>, <code>RUPTURE</code>, <code>PRODUCTION</code>, <code>ABANDON</code></td></tr>
+    </tbody>
+  </table>
+  <p>La structure du service est la même qu'à l'<a href="06-customer-service.html">étape 6</a> ; cette page se concentre sur ce qui est nouveau.</p>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Regrouper les messages par agrégat</h3>
+      <p>Quand un agrégat a beaucoup de commandes, on peut les déclarer comme records imbriqués dans une classe conteneur : un seul fichier par famille de messages.</p>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../commonapi/commands/ProductCommands.java">
+        public final class ProductCommands {
+
+            private ProductCommands() {
+            }
+
+            public record CreateProductCommand(@TargetAggregateIdentifier String id, String name, double price,
+                                               int quantity, ProductState state, String categoryId) {
+            }
+
+            public record UpdateProductCommand(@TargetAggregateIdentifier String id, String name, double price,
+                                               String categoryId) {
+            }
+
+            /** Entrée en stock (réapprovisionnement). */
+            public record AddProductStockCommand(@TargetAggregateIdentifier String id, int quantity) {
+            }
+
+            /** Sortie de stock. */
+            public record RemoveProductStockCommand(@TargetAggregateIdentifier String id, int quantity) {
+            }
+
+            public record ChangeProductStateCommand(@TargetAggregateIdentifier String id, ProductState state) {
+            }
+        }
+      </script>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../commonapi/events/ProductEvents.java">
+        public final class ProductEvents {
+
+            private ProductEvents() {
+            }
+
+            public record ProductCreatedEvent(String id, String name, double price, int quantity,
+                                              ProductState state, String categoryId) {
+            }
+
+            public record ProductUpdatedEvent(String id, String name, double price, String categoryId) {
+            }
+
+            /** delta > 0 : entrée en stock ; delta < 0 : sortie. newQuantity : stock après l'opération. */
+            public record ProductStockChangedEvent(String id, int delta, int newQuantity) {
+            }
+
+            public record ProductStateChangedEvent(String id, ProductState oldState, ProductState newState) {
+            }
+        }
+      </script>
+      <p>Un mouvement de stock produit un événement dédié (et pas un « produit modifié » générique) : l'historique raconte précisément ce qui s'est passé, avec le delta et le stock résultant.</p>
+    </li>
+    <li>
+      <h3>L'agrégat Produit et ses règles métier</h3>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../command/aggregates/ProductAggregate.java (extrait)">
+        /**
+         * Agrégat Produit. Il porte les règles métier du stock :
+         *  - on ne peut pas sortir plus que la quantité disponible ;
+         *  - stock à 0 -> le produit passe automatiquement en RUPTURE ;
+         *  - réapprovisionnement d'un produit en RUPTURE -> il redevient DISPONIBLE ;
+         *  - un produit ABANDON ne peut plus être réapprovisionné.
+         */
+        @Aggregate
+        @NoArgsConstructor
+        public class ProductAggregate {
+
+            @AggregateIdentifier
+            private String productId;
+            private String name;
+            private double price;
+            private int quantity;
+            private ProductState state;
+            private String categoryId;
+
+            @CommandHandler
+            public ProductAggregate(CreateProductCommand command) {
+                if (command.price() <= 0) throw new IllegalArgumentException("Le prix doit être positif");
+                if (command.quantity() < 0) throw new IllegalArgumentException("La quantité ne peut pas être négative");
+                ProductState state = command.state() != null ? command.state()
+                        : (command.quantity() > 0 ? ProductState.DISPONIBLE : ProductState.RUPTURE);
+                apply(new ProductCreatedEvent(command.id(), command.name(), command.price(), command.quantity(),
+                        state, command.categoryId()));
+            }
+
+            @CommandHandler
+            public void handle(AddProductStockCommand command) {
+                if (command.quantity() <= 0) throw new IllegalArgumentException("La quantité doit être positive");
+                if (state == ProductState.ABANDON)
+                    throw new IllegalStateException("Produit abandonné : réapprovisionnement impossible");
+                apply(new ProductStockChangedEvent(productId, command.quantity(), quantity + command.quantity()));
+                if (state == ProductState.RUPTURE) {
+                    apply(new ProductStateChangedEvent(productId, state, ProductState.DISPONIBLE));
+                }
+            }
+
+            @CommandHandler
+            public void handle(RemoveProductStockCommand command) {
+                if (command.quantity() <= 0) throw new IllegalArgumentException("La quantité doit être positive");
+                if (command.quantity() > quantity)
+                    throw new IllegalStateException("Stock insuffisant : " + quantity + " disponible(s)");
+                int newQuantity = quantity - command.quantity();
+                apply(new ProductStockChangedEvent(productId, -command.quantity(), newQuantity));
+                if (newQuantity == 0 && state == ProductState.DISPONIBLE) {
+                    apply(new ProductStateChangedEvent(productId, state, ProductState.RUPTURE));
+                }
+            }
+
+            @CommandHandler
+            public void handle(ChangeProductStateCommand command) {
+                if (command.state() == state) throw new IllegalStateException("Le produit est déjà dans l'état " + state);
+                if (command.state() == ProductState.DISPONIBLE && quantity == 0)
+                    throw new IllegalStateException("Stock vide : le produit ne peut pas être DISPONIBLE");
+                apply(new ProductStateChangedEvent(productId, state, command.state()));
+            }
+
+            @EventSourcingHandler
+            public void on(ProductStockChangedEvent event) {
+                this.quantity = event.newQuantity();
+            }
+
+            @EventSourcingHandler
+            public void on(ProductStateChangedEvent event) {
+                this.state = event.newState();
+            }
+            // ... on(ProductCreatedEvent), on(ProductUpdatedEvent)
+        }
+      </script>
+      <ul>
+        <li><strong>Une commande, plusieurs événements</strong> : sortir les 5 derniers articles produit <code>ProductStockChangedEvent</code> <em>puis</em> <code>ProductStateChangedEvent(RUPTURE)</code>, de façon atomique.</li>
+        <li>Quand le deuxième <code>apply</code> s'exécute, <code>state</code> vaut encore l'ancien état : le premier <code>apply</code> n'a modifié que la quantité. C'est pourquoi on peut écrire <code>new ProductStateChangedEvent(productId, state, ...)</code> avec l'ancien état.</li>
+        <li>Un état « automatique » à la création : si le front n'envoie pas d'état, il est déduit du stock.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Vérifier la catégorie via le Query Bus</h3>
+      <p>Avant de créer un produit, le contrôleur de commande vérifie que la catégorie existe. Pour respecter CQRS, il ne lit pas la table directement : il envoie une requête sur le Query Bus.</p>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../command/controllers/ProductCommandController.java (extrait)">
+        @PostMapping
+        @ResponseStatus(HttpStatus.CREATED)
+        public CompletableFuture<String> create(@Valid @RequestBody ProductRequestDTO request) {
+            checkCategory(request.categoryId());
+            return commandGateway.send(new CreateProductCommand(UUID.randomUUID().toString(), request.name(),
+                    request.price(), request.quantity(), request.state(), request.categoryId()));
+        }
+
+        @PostMapping("/{id}/stock/add")
+        public CompletableFuture<Void> addStock(@PathVariable String id, @Valid @RequestBody StockRequestDTO request) {
+            return commandGateway.send(new AddProductStockCommand(id, request.quantity()));
+        }
+
+        @PostMapping("/{id}/stock/remove")
+        public CompletableFuture<Void> removeStock(@PathVariable String id, @Valid @RequestBody StockRequestDTO request) {
+            return commandGateway.send(new RemoveProductStockCommand(id, request.quantity()));
+        }
+
+        @PutMapping("/{id}/state")
+        public CompletableFuture<Void> changeState(@PathVariable String id, @Valid @RequestBody StateRequestDTO request) {
+            return commandGateway.send(new ChangeProductStateCommand(id, request.state()));
+        }
+
+        /** La catégorie doit exister : on interroge la partie Query via le Query Bus. */
+        private void checkCategory(String categoryId) {
+            try {
+                queryGateway.query(new GetCategoryByIdQuery(categoryId), ResponseTypes.instanceOf(Category.class)).join();
+            } catch (Exception e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Catégorie introuvable : " + categoryId);
+            }
+        }
+      </script>
+    </li>
+    <li>
+      <h3>Le modèle de lecture avec relation</h3>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../query/entities/Product.java">
+        @Entity
+        @Data @NoArgsConstructor @AllArgsConstructor @Builder
+        public class Product {
+            @Id
+            private String id;
+            private String name;
+            private double price;
+            private int quantity;
+            @Enumerated(EnumType.STRING)
+            private ProductState state;
+            @ManyToOne(fetch = FetchType.EAGER)
+            private Category category;
+        }
+      </script>
+      <ul>
+        <li><code>EnumType.STRING</code> : la colonne contient <code>DISPONIBLE</code> et non un numéro ; ajouter un état ne décale pas les valeurs existantes.</li>
+        <li><code>EAGER</code> : la catégorie est chargée avec le produit. La réponse d'un query handler est sérialisée en JSON pour traverser Axon Server : un proxy Hibernate « paresseux » échouerait hors transaction.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Une seule projection pour deux agrégats</h3>
+      <script type="text/x-code" data-lang="java" data-file="inventory-service/.../query/handlers/InventoryEventHandler.java (extrait)">
+        /**
+         * Projection : met à jour les tables category et product à partir des événements.
+         * Un seul handler pour les deux agrégats : les événements sont traités dans l'ordre
+         * (une catégorie est toujours créée avant les produits qui la référencent).
+         */
+        @EventHandler
+        public void on(ProductCreatedEvent event) {
+            log.info("Projection <- ProductCreatedEvent {}", event.id());
+            productRepository.save(Product.builder()
+                    .id(event.id())
+                    .name(event.name())
+                    .price(event.price())
+                    .quantity(event.quantity())
+                    .state(event.state())
+                    .category(categoryRepository.findById(event.categoryId()).orElse(null))
+                    .build());
+        }
+
+        @EventHandler
+        public void on(ProductStockChangedEvent event) {
+            productRepository.findById(event.id()).ifPresent(p -> p.setQuantity(event.newQuantity()));
+        }
+
+        @EventHandler
+        public void on(ProductStateChangedEvent event) {
+            productRepository.findById(event.id()).ifPresent(p -> p.setState(event.newState()));
+        }
+      </script>
+      <div class="callout tip">
+        <i class="bi bi-lightbulb"></i>
+        <div><strong>Groupes de traitement</strong><p>Axon range les event handlers par <em>processing group</em>, par défaut le nom du paquet Java. Tous les handlers de <code>query.handlers</code> sont donc dans le même groupe, traité par un seul thread dans l'ordre du flux : la catégorie existe toujours quand le produit arrive.</p></div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    # Produits de démo (P-001 à P-008, catégories CAT-1 à CAT-3)
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/INVENTORY-SERVICE/queries/products
+
+    # Sortir tout le stock de l'iPhone (15) -> passe en RUPTURE automatiquement
+    curl -X POST http://localhost:9999/INVENTORY-SERVICE/commands/products/P-004/stock/remove \
+      -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"quantity":15}'
+
+    # Une sortie de trop est refusée par l'agrégat
+    curl -X POST http://localhost:9999/INVENTORY-SERVICE/commands/products/P-004/stock/remove \
+      -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"quantity":1}'
+    # {"status":400,"message":"Stock insuffisant : 0 disponible(s)"}
+
+    curl -H "Authorization: Bearer $TOKEN" http://localhost:9999/INVENTORY-SERVICE/commands/products/P-004/events
+    # ProductCreatedEvent, ProductStockChangedEvent(-15), ProductStateChangedEvent(DISPONIBLE -> RUPTURE)
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>

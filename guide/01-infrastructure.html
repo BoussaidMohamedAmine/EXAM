@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Axon Server, Kafka, MySQL · Guide E-Commerce CQRS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.11.3/font/bootstrap-icons.min.css" />
+  <link rel="stylesheet" href="assets/docs.css" />
+</head>
+<body>
+<main class="doc">
+  <h1>Étape 1 · Déployer Axon Server, Kafka et MySQL</h1>
+  <p class="lead">Question 3 de l'énoncé. Avant d'écrire le moindre service, on démarre les trois briques d'infrastructure dont ils dépendent, dans des conteneurs Docker.</p>
+
+  <h2>Pourquoi ?</h2>
+  <table>
+    <thead><tr><th>Brique</th><th>Rôle dans le projet</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Axon Server</strong></td><td><strong>Event Store</strong> : base de données spécialisée qui stocke chaque événement, dans l'ordre, sans jamais le modifier. C'est aussi le <strong>bus de messages</strong> d'Axon : il route les commandes vers le bon agrégat, les requêtes vers le bon query handler et diffuse les événements, même quand ils sont dans des services différents.</td></tr>
+      <tr><td><strong>Kafka</strong></td><td>Broker de messages distribué. Un <strong>topic</strong> est un journal de messages ordonné ; des producteurs y écrivent, des consommateurs le lisent. Ici : order-service écrit chaque commande dans le topic <code>orders</code>, analytics-service le lit avec Kafka Streams.</td></tr>
+      <tr><td><strong>MySQL</strong></td><td>Les bases de <em>lecture</em> (partie Query) de chaque service et les comptes utilisateurs. Une base par service.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pas à pas</h2>
+  <ol class="steps">
+    <li>
+      <h3>Axon Server</h3>
+      <p>Extrait du <code>docker-compose.yml</code> :</p>
+      <script type="text/x-code" data-lang="yaml" data-file="docker-compose.yml (extrait)">
+        axonserver:
+          image: axoniq/axonserver:2025.2.14
+          restart: unless-stopped
+          networks: [ecom]
+          hostname: axonserver
+          environment:
+            AXONIQ_AXONSERVER_STANDALONE: "true"
+            AXONIQ_AXONSERVER_DEVMODE_ENABLED: "true"
+            AXONIQ_AXONSERVER_NAME: axonserver
+            AXONIQ_AXONSERVER_HOSTNAME: axonserver
+          ports:
+            - "8024:8024"   # tableau de bord web
+            - "8124:8124"   # gRPC (connexion des micro-services)
+          volumes:
+            - axon-data:/axonserver/data
+            - axon-events:/axonserver/events
+      </script>
+      <table>
+        <thead><tr><th>Élément</th><th>Explication</th></tr></thead>
+        <tbody>
+          <tr><td><code>STANDALONE: "true"</code></td><td>Un seul nœud, initialisé automatiquement avec le contexte <code>default</code> : pas d'assistant de configuration à remplir au premier démarrage.</td></tr>
+          <tr><td><code>DEVMODE_ENABLED</code></td><td>Active le bouton « Reset Event Store » du tableau de bord : pratique pour repartir de zéro pendant le développement.</td></tr>
+          <tr><td><code>HOSTNAME: axonserver</code></td><td>Le nom qu'Axon Server annonce aux clients ; il doit être résolvable par les conteneurs des services.</td></tr>
+          <tr><td>port <code>8124</code></td><td>Port gRPC auquel les services se connectent (<code>axon.axonserver.servers=axonserver:8124</code>).</td></tr>
+          <tr><td>volume <code>axon-events</code></td><td>Les événements survivent à un <code>docker compose down</code>. C'est l'historique complet du système : le perdre, c'est tout perdre.</td></tr>
+        </tbody>
+      </table>
+    </li>
+    <li>
+      <h3>Kafka en mode KRaft</h3>
+      <p>Depuis Kafka 4, Zookeeper a disparu : le broker gère lui-même ses métadonnées (mode <strong>KRaft</strong>, un même processus est <code>broker</code> et <code>controller</code>).</p>
+      <script type="text/x-code" data-lang="yaml" data-file="docker-compose.yml (extrait)">
+        kafka:
+          image: apache/kafka:4.2.2
+          hostname: kafka
+          ports: ["9092:9092"]
+          environment:
+            KAFKA_NODE_ID: 1
+            KAFKA_PROCESS_ROLES: broker,controller
+            # INTERNAL : conteneurs (kafka:29092) · EXTERNAL : machine hôte (localhost:9092)
+            KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+            KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+            KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+            KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+            KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+          healthcheck:
+            test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:29092 > /dev/null 2>&1"]
+      </script>
+      <div class="callout warning">
+        <i class="bi bi-exclamation-triangle"></i>
+        <div><strong>Deux listeners : le piège classique de Kafka dans Docker</strong><p>Un client Kafka se connecte d'abord à l'adresse donnée, puis le broker lui renvoie une <em>adresse annoncée</em> (<code>advertised.listeners</code>) à utiliser ensuite. Si le broker annonce <code>localhost:9092</code>, un conteneur essaiera de se connecter à… lui-même. D'où deux listeners : <code>kafka:29092</code> pour les conteneurs (variable <code>KAFKA_BROKERS</code>) et <code>localhost:9092</code> pour les services lancés depuis l'IDE.</p></div>
+      </div>
+      <p>Les facteurs de réplication à 1 sont obligatoires avec un seul broker (la valeur par défaut, 3, empêcherait la création des topics internes).</p>
+    </li>
+    <li>
+      <h3>MySQL et une base par service</h3>
+      <script type="text/x-code" data-lang="yaml" data-file="docker-compose.yml (extrait)">
+        mysql:
+          image: mysql:8.4
+          environment:
+            MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+            MYSQL_USER: ${DB_USER:-ecom}
+            MYSQL_PASSWORD: ${DB_PASSWORD:-ecom}
+          # Port côté machine hôte : 3307 par défaut (3306 est souvent pris par un MySQL / XAMPP local)
+          ports: ["${MYSQL_HOST_PORT:-3307}:3306"]
+          volumes:
+            - mysql-data:/var/lib/mysql
+            # Crée auth_db, customer_db, inventory_db, order_db au premier démarrage
+            - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+          healthcheck:
+            test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$${MYSQL_ROOT_PASSWORD}"]
+      </script>
+      <p>Les scripts placés dans <code>/docker-entrypoint-initdb.d/</code> sont exécutés une seule fois, quand le volume est vide :</p>
+      <script type="text/x-code" data-lang="sql" data-file="docker/mysql/init.sql">
+        -- Une base par micro-service (principe "database per service").
+        -- Ce sont les bases de LECTURE (partie Query) : l'Event Store est dans Axon Server.
+        CREATE DATABASE IF NOT EXISTS auth_db;
+        CREATE DATABASE IF NOT EXISTS customer_db;
+        CREATE DATABASE IF NOT EXISTS inventory_db;
+        CREATE DATABASE IF NOT EXISTS order_db;
+
+        GRANT ALL PRIVILEGES ON auth_db.* TO 'ecom'@'%';
+        GRANT ALL PRIVILEGES ON customer_db.* TO 'ecom'@'%';
+        GRANT ALL PRIVILEGES ON inventory_db.* TO 'ecom'@'%';
+        GRANT ALL PRIVILEGES ON order_db.* TO 'ecom'@'%';
+        FLUSH PRIVILEGES;
+      </script>
+      <ul>
+        <li><strong>Database per service</strong> : aucun service ne lit la base d'un autre. S'il a besoin d'une donnée, il la demande par API (Feign) ou la reçoit par événement.</li>
+        <li>Les conteneurs joignent MySQL par <code>mysql:3306</code> ; seul le port publié sur la machine hôte est <code>3307</code> (configurable par <code>MYSQL_HOST_PORT</code>), pour ne pas entrer en conflit avec un MySQL déjà installé.</li>
+        <li><code>$$</code> dans le healthcheck : échappe le <code>$</code> pour que Compose ne remplace pas la variable lui-même ; c'est le shell du conteneur qui la lit.</li>
+      </ul>
+      <div class="callout">
+        <i class="bi bi-info-circle"></i>
+        <div><strong>Qui crée les tables ?</strong><p>Hibernate, au démarrage de chaque service (<code>spring.jpa.hibernate.ddl-auto=update</code>). Axon y ajoute ses propres tables : <code>token_entry</code> (où en est chaque projection dans le flux d'événements), <code>saga_entry</code>, <code>association_value_entry</code>.</p></div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Tester</h2>
+  <script type="text/x-code" data-lang="bash">
+    docker compose up -d mysql axonserver kafka
+    docker compose ps                     # mysql et kafka : (healthy)
+
+    # Tableau de bord Axon Server
+    #   http://localhost:8024  -> onglet "Overview" : nœud axonserver, contexte default
+
+    # Lister les topics Kafka (vide au début, "orders" apparaît au démarrage d'order-service)
+    docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
+
+    # Vérifier les bases MySQL
+    docker compose exec mysql mysql -uroot -proot -e "SHOW DATABASES;"
+  </script>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="assets/guide.config.js"></script>
+<script src="assets/docs.js"></script>
+</body>
+</html>
